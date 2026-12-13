@@ -1,0 +1,293 @@
+using System.IO;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace NaPovtore;
+
+internal static class Links
+{
+    internal const string Origin = "https://soundcloud.com";
+    internal static bool Trusted(string? text)
+    {
+        if(!Uri.TryCreate(text,UriKind.Absolute,out var url) || url.Scheme!="https" ||
+            !url.IsDefaultPort || url.UserInfo.Length!=0) return false;
+        return url.Host=="soundcloud.com" || url.Host.EndsWith(".soundcloud.com",StringComparison.OrdinalIgnoreCase);
+    }
+    internal static string? Handle(string? input)
+    {
+        if(string.IsNullOrWhiteSpace(input)) return null;
+        string v=input.Trim().TrimEnd('/');
+        if(v.StartsWith('@')) v=v[1..];
+        if(v.Contains('/'))
+        {
+            if(!v.Contains("://")) v="https://"+v;
+            if(!Trusted(v)) return null;
+            var url=new Uri(v);
+            if(url.Host is not ("soundcloud.com" or "www.soundcloud.com" or "m.soundcloud.com")) return null;
+            v=Uri.UnescapeDataString(url.AbsolutePath).Trim('/');
+            v=Regex.Replace(v,@"^discover/sets/(weekly|new-for-you)::","");
+            v=Regex.Replace(v,@"/(likes|sets|tracks)$","");
+        }
+        v=v.ToLowerInvariant();
+        if(v is "you" or "discover" or "search" or "signin" or "stream" or "settings" or "register" or "upload") return null;
+        return Regex.IsMatch(v,@"^[a-z0-9][a-z0-9_-]{0,99}\z") ? v : null;
+    }
+    internal static string Collection(string type,string handle)
+    {
+        if(type is not ("weekly" or "new-for-you") || Handle(handle)!=handle) throw new FormatException();
+        return "/discover/sets/"+type+"%3A%3A"+handle;
+    }
+}
+
+
+public sealed class SongItem : INotifyPropertyChanged
+{
+    public string Name { get; set; }="";
+    public string Artist { get; set; }="";
+    public string Link { get; set; }="";
+    public string Artwork { get; set; }="";
+    public bool IsPlaylist { get; set; }
+    bool liked, pending, playing;
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public bool CanLike => FilePath == null && !IsPlaylist && WaveTaste.IsTrack(Link);
+    public bool IsPlaying
+    {
+        get => playing;
+        set { if (playing == value) return; playing = value; PropertyChanged?.Invoke(this,new(nameof(IsPlaying))); }
+    }
+    public bool IsLiked
+    {
+        get => liked;
+        set { if (liked == value) return; liked = value; PropertyChanged?.Invoke(this,new(nameof(IsLiked))); }
+    }
+    public bool LikePending
+    {
+        get => pending;
+        set { if (pending == value) return; pending = value; PropertyChanged?.Invoke(this,new(nameof(LikePending))); }
+    }
+    public string? FilePath { get; set; }
+    public int Index { get; set; }
+    public string TypeLabel=>IsPlaylist?"Плейлист":FilePath!=null?Path.GetExtension(FilePath).Trim('.').ToUpperInvariant():"";
+    public string Origin=>FilePath!=null?TypeLabel:"SoundCloud";
+    public override string ToString()=>Name;
+}
+
+internal sealed partial class Library : IDisposable
+{
+    readonly Grid host;
+    readonly string folder;
+    internal string BasePath=>folder;
+    CoreWebView2Controller? page;
+    CoreWebView2? core;
+    Task<CoreWebView2Environment>? environment;
+    bool closed;
+    internal bool IsLoggedIn {get;private set;}
+    internal string? Account {get;private set;}
+    internal string? LastRoute {get; private set;}
+    public Library(Grid host,string folder)
+    {
+        this.host=host;
+        this.folder=folder;
+    }
+    internal Task<CoreWebView2Environment> BrowserEnvironment()
+    {
+        if(environment==null || environment.IsFaulted)
+            environment=CoreWebView2Environment.CreateAsync(userDataFolder:Path.Combine(folder,"Site"));
+        return environment;
+    }
+    internal static void Limit(CoreWebView2 view)
+    {
+        view.Settings.IsPasswordAutosaveEnabled=false;
+        view.Settings.IsGeneralAutofillEnabled=false;
+        view.Settings.AreHostObjectsAllowed=false;
+        view.Settings.IsWebMessageEnabled=false;
+        view.Settings.IsStatusBarEnabled=false;
+        view.DownloadStarting+=(_,args)=>args.Cancel=true;
+        view.PermissionRequested+=(_,args)=>args.State=CoreWebView2PermissionState.Deny;
+        view.LaunchingExternalUriScheme+=(_,args)=>args.Cancel=true;
+        view.NavigationStarting+=(_,args)=>{if(!Links.Trusted(args.Uri)) args.Cancel=true;};
+        view.NewWindowRequested+=(_,args)=>args.Handled=true;
+    }
+    readonly SemaphoreSlim mutex=new(1,1);
+    async Task Navigate(string route,CancellationToken cancel)
+    {
+        string target=Links.Origin+route;
+        if(!route.StartsWith('/')||!Links.Trusted(target)) throw new FormatException();
+        if(core==null)
+        {
+            var env=await BrowserEnvironment();
+            cancel.ThrowIfCancellationRequested();
+            if(closed) throw new OperationCanceledException();
+            page=await env.CreateCoreWebView2ControllerAsync(new WindowInteropHelper(Window.GetWindow(host)!).Handle);
+            if(closed) { page.Close(); throw new OperationCanceledException(); }
+            page.Bounds=new System.Drawing.Rectangle(-1450,-2800,1240,2500);
+            page.IsVisible=true;
+            core=page.CoreWebView2;
+            core.IsMuted=true;
+            Limit(core);
+        }
+        cancel.ThrowIfCancellationRequested();
+        LastRoute=null;
+        var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Complete(object? _,CoreWebView2NavigationCompletedEventArgs a)
+        {
+            if(a.WebErrorStatus==CoreWebView2WebErrorStatus.OperationCanceled) return;
+            if(a.HttpStatusCode==404) ready.TrySetException(new InvalidDataException("SoundCloud не нашёл эту страницу. Проверь адрес профиля или выбери другую подборку."));
+            else if(a.IsSuccess || a.HttpStatusCode==401) ready.TrySetResult();
+            else ready.TrySetException(new IOException("SoundCloud не отвечает. Проверь подключение и повтори попытку."));
+        }
+        core.NavigationCompleted+=Complete;
+        try
+        {
+            core.Navigate(target);
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(24),cancel);
+            LastRoute=route;
+        }
+        finally { core.NavigationCompleted-=Complete; }
+    }
+    // Only read the public links of the active collection. Never access form fields, tokens or local storage.
+    internal async Task<string?> Discover(CancellationToken token)
+    {
+        await mutex.WaitAsync(token);
+        try
+        {
+            await Navigate("/discover",token);
+            IsLoggedIn=false;
+            Account=null;
+            for(int i=0;i<16;i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var result=await core!.ExecuteScriptAsync("""
+                (()=>{
+                    if(location.origin!=='https://soundcloud.com'||location.pathname!='/discover')return '';
+                    if (document.querySelector('header .loginButton, .header__login')) return '!';
+                    let h=document.querySelector('a.header__userNavUsername, a.userNav__username, .userNav__item--user a[href^="/"], .header__userNav a[href^="/"]');
+                    if(h&&/^\/[\w-]+\/?$/.test(h.pathname))return h.pathname.slice(1).replace(/\/$/,'');
+                    for(let a of document.querySelectorAll('a[href*="/discover/sets/"]')){
+                        let m=decodeURIComponent(a.pathname).match(/\/(?:weekly|new-for-you)::([\w-]+)$/);
+                        if(m)return m[1];
+                    }
+                    return '';
+                })()
+                """);
+                var nick=JsonSerializer.Deserialize<string>(result);
+                if(nick=="!" && i>2) break;
+                if(Links.Handle(nick) is string who)
+                {
+                    Account=who;IsLoggedIn=true;return who;
+                }
+                await Task.Delay(280,token);
+            }
+            return null;
+        }
+        finally {mutex.Release();}
+    }
+
+    internal async Task<List<SongItem>> ReadAsync(string route,string mode,bool more,CancellationToken token)
+    {
+        await mutex.WaitAsync(token);
+        try
+        {
+            if(!more||LastRoute!=route)
+            {
+                try { await Navigate(route,token); }
+                catch (IOException) when (!token.IsCancellationRequested)
+                {
+                    await Task.Delay(500,token);
+                    await Navigate(route,token);
+                }
+            }
+            else await core!.ExecuteScriptAsync("""
+                if(location.origin==='https://soundcloud.com'&&!location.pathname.includes('/signin'))
+                  window.scrollTo(0,document.documentElement.scrollHeight);
+                """);
+            var list=new List<SongItem>();
+            int last=-1,steady=0;
+            var js=ReadList.Replace("EXPECTED",JsonSerializer.Serialize(Uri.UnescapeDataString(route.Split('?')[0])))
+                .Replace("MODE",JsonSerializer.Serialize(mode));
+            for(int step=0;step<(mode=="detail" ? 34 : 24);step++)
+            {
+                await Task.Delay(step==0?280:245,token);
+                if(core!.Source.StartsWith(Links.Origin+"/signin")) throw new UnauthorizedAccessException();
+                string raw=await core.ExecuteScriptAsync(js);
+                token.ThrowIfCancellationRequested();
+                var items=JsonSerializer.Deserialize<List<SongItem>>(raw)??new();
+                list=items.Where(item=>Links.Trusted(item.Link)&&!string.IsNullOrWhiteSpace(item.Name)).DistinctBy(x=>x.Link).ToList();
+                foreach(var item in list)
+                {
+                    if(!Uri.TryCreate(item.Artwork,UriKind.Absolute,out var art)||art.Scheme!="https"||!art.Host.EndsWith(".sndcdn.com",StringComparison.OrdinalIgnoreCase)) item.Artwork="";
+                }
+                if(list.Count>0 && list.Count==last) steady++; else steady=0;
+                if(steady>=(more?6:3)&& (list.Any(v=>v.Artwork.Length>0) || steady>7))break;
+                last=list.Count;
+            }
+            return list;
+        }
+        finally {mutex.Release();}
+    }
+
+    const string ReadList="""
+    (()=>{
+        const mode=MODE, details=mode==='detail'||mode==='station', sets=mode==='sets';
+        if(location.origin!=='https://soundcloud.com')return [];
+        const actual=decodeURIComponent(location.pathname).replace(/\/$/,''), expected=EXPECTED;
+        // SoundCloud resolves a public station link to a numbered system playlist.
+        if(actual!==expected && !(mode==='station' && /^\/discover\/sets\/track-stations:\d+$/.test(actual)))return [];
+        const words=node=>node?.textContent?.trim().replace(/\s+/g,' ')||'';
+        const rows=[];
+        const selector=details?'a.trackItem__trackTitle':sets?
+          'a.soundTitle__title, .soundBadge a[href*="/sets/"], .libraryItem a[href*="/sets/"], .collection a[href*="/sets/"], .playlists a[href*="/sets/"], .l-collection a[href*="/sets/"]':
+          'a.soundTitle__title, a.soundBadge__titleLink, a.soundBadge__title, .collection a.sc-link-primary[href], .l-collection a.sc-link-primary[href]';
+        for(const a of document.querySelectorAll(selector)){
+            if(a.origin!==location.origin || a.closest('aside,.sidebar,.l-sidebar,.playControls,header,footer'))continue;
+            let path=a.pathname.replace(/\/$/,'');
+            if(!/^\/[\w-]+\/(?:sets\/)?[^/]+$/.test(path) || /^\/(?:discover|you|search|pages|settings)\//.test(path))continue;
+            const album=path.includes('/sets/');
+            if(sets&&!album)continue;
+            const row=a.closest(details?'.trackItem':'.sound,.soundBadge,.libraryItem,.collectionItem,.searchItem,.playableTile,.userPlaylists__item')||a.closest('li')||a.parentElement;
+            const label=words(a)||a.getAttribute('title')||words(row.querySelector('a[title]'));
+            if(!label||label==='Play'||label==='Pause')continue;
+            const creator=row.querySelector('.trackItem__username,.soundTitle__username,.soundBadge__username a,.soundBadge__username,.playableTile__usernameHeading,a.sc-link-secondary');
+            const img=row.querySelector('span[style*="sndcdn.com"]');
+            const art=img?.style.backgroundImage?.match(/https:\/\/[^"') ]+/)?.[0]||row.querySelector('img')?.src||'';
+            const liked=!!row.querySelector('.sc-button-like.sc-button-selected,.sc-button-like[aria-pressed="true"],.sc-button-like[aria-label="Unlike" i]');
+            rows.push({Name:label,Artist:words(creator)||path.split('/')[1],Link:a.origin+path,Artwork:art,IsPlaylist:album,IsLiked:liked});
+        }
+        if(!rows.length&&location.pathname.startsWith('/you/')){
+            for(const a of document.querySelectorAll('main a[href],.l-collection a[href],.l-main a[href],.l-content a[href],.collection a[href]')){
+                const path=a.pathname,album=path.includes('/sets/');
+                if(a.origin!==location.origin||a.closest('header,footer,.sidebar,.playControls')||!/^\/[\w-]+\/(?:sets\/)?[^/]+$/.test(path)||/^\/(?:you|pages|discover|settings|search)\//.test(path)||sets&&!album)continue;
+                const text=words(a)||a.title;if(text && text.length<250) rows.push({Name:text,Artist:path.split('/')[1],Link:a.origin+path,Artwork:'',IsPlaylist:album});
+            }
+        }
+        return rows;
+    })()
+    """;
+
+    internal async Task ForgetAsync()
+    {
+        var env=await BrowserEnvironment();
+        var temp=await env.CreateCoreWebView2ControllerAsync(new WindowInteropHelper(Window.GetWindow(host)!).Handle);
+        temp.IsVisible=false;
+        try {
+            page?.Close();page=null;core=null;
+            await temp.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);
+            IsLoggedIn=false;Account=null;LastRoute=null;
+        }
+        finally{temp.Close();}
+    }
+    public void Dispose()
+    {
+        closed=true;
+        page?.Close();
+    }
+}

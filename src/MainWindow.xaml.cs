@@ -1,0 +1,421 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using System.Windows.Interop;
+using System.Runtime.InteropServices;
+using Microsoft.Web.WebView2.Wpf;
+using Microsoft.Web.WebView2.Core;
+
+namespace NaPovtore;
+public partial class MainWindow:Window
+{
+    readonly string folder;
+    readonly Library lib;
+    internal readonly Widget widget;
+    readonly List<SongItem> files=[];
+    internal List<SongItem> rows=[];
+    readonly Dictionary<string,List<SongItem>> cache=new();
+    readonly Dictionary<string,BitmapSource> images=new();
+    readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(180)};
+    readonly DispatcherTimer infoTimer=new(){Interval=TimeSpan.FromSeconds(6)};
+    readonly DispatcherTimer collectionTimer = new(DispatcherPriority.Background)
+    {
+        Interval = TimeSpan.FromMinutes(30)
+    };
+    CancellationTokenSource? browsing;
+    internal string tab="Files";
+    string? handle,route;
+    string mode="",target="Likes",lastSearch="";
+    string? detail,detailTitle;
+    int request;
+    bool closed, signedIn, testing;
+    Action? emptyAction;
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int a,ref int v,int l);
+    public MainWindow():this(false){}
+    internal MainWindow(bool test, string? testFolder = null, bool testGlobalKeys = false)
+    {
+        testing=test;
+        InitializeComponent();
+        var area=SystemParameters.WorkArea;
+        Width=Math.Min(Width,area.Width-16);
+        Height=Math.Min(Height,area.Height-18);
+        if(test){WindowStartupLocation=WindowStartupLocation.Manual;Left=-10000;Top=-10000;ShowInTaskbar=false;ShowActivated=false;}
+        folder=test?(testFolder ?? Path.Combine(AppContext.BaseDirectory,"TestSite")):Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NaPovtore","Cloud");
+        RestoreFiles();
+        lib=new Library(Root,folder);
+        widget=new Widget(this,lib,test);
+        widget.Event=PlayerEvent;
+        SourceInitialized+=(_,_)=>{int dark=1;DwmSetWindowAttribute(new WindowInteropHelper(this).Handle,20,ref dark,4);};
+        if (!test || testGlobalKeys) SourceInitialized += (_, _) => InitializeGlobalKeys();
+        timer.Tick+=(_,_)=>Tick();
+        infoTimer.Tick+=(_,_)=>{Banner.Visibility=Visibility.Collapsed;infoTimer.Stop();};
+        collectionTimer.Tick += async (_, _) =>
+        {
+            if (browsing == null && IsRecommendation(tab, detail) && Connection.Visibility != Visibility.Visible)
+                await ShowTab(tab, automatic: true);
+        };
+        ConfigureVolume();
+        Volume.Percent = test ? 0 : VolumeSlider.ReadLevel(Path.GetDirectoryName(folder)!);
+        try {handle=Links.Handle(File.ReadAllText(Path.Combine(folder,"collection.txt")));}catch{}
+        ApplyVolume();UpdateButtons();
+    }
+    bool started;
+    async void Ready(object sender,RoutedEventArgs e)
+    {
+        if(started)return;started=true;
+        var args=Environment.GetCommandLineArgs();
+        if(!testing&&args.Length>1&&Supported(args[1])){await AddFiles(args[1..]);return;}
+        if(testing || files.Count > 0) await ShowTab("Files");
+        else if(handle==null&&!Directory.Exists(Path.Combine(folder,"Site"))) {tab="Weekly";SetNav();ShowConnection(tab);}
+        else await ShowTab(handle==null?"Weekly":"Likes");
+    }
+    void Notify(string msg)
+    {
+        LikeLogin.Visibility = Visibility.Collapsed;
+        Message.Text=msg;Banner.Visibility=Visibility.Visible;infoTimer.Stop();infoTimer.Start();
+    }
+    void WindowClosed(object? o,EventArgs e)
+    {
+        closed=true;request++;browsing?.Cancel();changingLike?.Cancel();timer.Stop();infoTimer.Stop();
+        EndListening(); StopWave();
+        ReleaseGlobalKeys();
+        collectionTimer.Stop();
+        Release();widget.Dispose();lib.Dispose();
+        if (!testing) Volume.SaveLevel(Path.GetDirectoryName(folder)!);
+    }
+    static string Label(string key)=>key switch{"Wave"=>"Моя волна","Weekly"=>"Weekly Wave","Daily"=>"Daily Drops","Likes"=>"Лайки","Sets"=>"Плейлисты","Search"=>"Поиск по всему SoundCloud",_=>"Мои файлы"};
+    static bool IsRecommendation(string key, string? path) => path == null && key is ("Weekly" or "Daily");
+    void SetNav()
+    {
+        foreach(var b in new[]{WaveTab,WeeklyTab,DailyTab,LikesTab,SetsTab,FilesTab})
+        {
+            bool yes=(string)b.Tag==tab || (b == WaveTab && tab == "Search");
+            b.Background=yes?BrushOf("#332B48"):Brushes.Transparent;
+            b.Foreground=BrushOf(yes?"#DBC8FF":"#B5B3C5");
+        }
+        AccountText.Text=handle!=null?"@"+handle:"Мой профиль";
+        bool showSections = tab is "Search" or "Wave";
+        WaveSections.Visibility = showSections ? Visibility.Visible : Visibility.Collapsed;
+        TitleText.Visibility = showSections ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var section in new[] { WaveSearch, WaveRadio })
+        {
+            bool active = (section == WaveSearch) == (tab == "Search");
+            section.Background = active ? BrushOf("#3C3056") : Brushes.Transparent;
+            section.Foreground = active ? BrushOf("#E1D2FF") : BrushOf("#B6B1C7");
+        }
+    }
+    static Brush BrushOf(string value)=>(Brush)new BrushConverter().ConvertFromString(value)!;
+    async void OpenTab(object sender,RoutedEventArgs e)
+    {
+        string key = (string)((Button)sender).Tag;
+        if (key == "Wave" && !InWave) { OpenCatalog(); return; }
+        await ShowTab(key);
+    }
+    void SelectCatalog(object sender,RoutedEventArgs e) => OpenCatalog();
+    async void SelectRadio(object sender,RoutedEventArgs e) => await ShowTab("Wave");
+    void OpenCatalog()
+    {
+        if (tab != "Search" || Connection.IsVisible)
+        {
+            Query.Text = lastSearch;
+            _ = ShowTab("Search");
+        }
+        Query.Focus();
+        Query.SelectAll();
+    }
+    async void Refresh(object sender,RoutedEventArgs e)=>await ShowTab(tab,true,detail,detailTitle);
+    async void MoreItems(object sender,RoutedEventArgs e)=>await ShowTab(tab,true,detail,detailTitle,true);
+    async void GoUp(object sender,RoutedEventArgs e)=>await ShowTab(tab);
+    async void Pick(object sender,RoutedEventArgs e)
+    {
+        if(e.OriginalSource != sender || ((Button)sender).DataContext is not SongItem item)return;
+        if(item.IsPlaylist)await ShowTab(tab,false,new Uri(item.Link).AbsolutePath,item.Name);
+        else if(item.Link==current?.Link)TogglePlay(sender,e);
+        else await PlayItem(item,true);
+    }
+    async void StartList(object sender,RoutedEventArgs e)
+    {
+        if (tab == "Wave") { await ShowTab("Wave",true); return; }
+        if(rows.FirstOrDefault(x=>!x.IsPlaylist) is {} item)await PlayItem(item,true);
+    }
+    void BlankState(string title,string text,string button,Action? act)
+    {
+        Rows.Visibility=More.Visibility=PlayAll.Visibility=Connection.Visibility=Visibility.Collapsed;
+        Blank.Visibility=Visibility.Visible;EmptyTitle.Text=title;EmptyText.Text=text;
+        EmptyAction.Content=button;emptyAction=act;
+        Loading.Visibility=act==null?Visibility.Visible:Visibility.Collapsed;
+        EmptyAction.Visibility=act==null?Visibility.Collapsed:Visibility.Visible;
+    }
+    void EmptyClick(object sender,RoutedEventArgs e)=>emptyAction?.Invoke();
+    void SetRows(List<SongItem> data,bool more=false,bool keepPosition=false)
+    {
+        rows=data;
+        RefreshHearts(data);
+        if(data.Count==0)
+        {
+            if(tab=="Files")BlankState("Перетащи сюда MP3 или WAV","Можно добавить сразу несколько файлов.","Выбрать файлы",()=>Choose(this,new()));
+            else if(tab=="Search")BlankState("Треков не найдено","Попробуй другое название трека или имя исполнителя.","Изменить запрос",()=>{Query.Focus();Query.SelectAll();});
+            else BlankState("Здесь пока пусто","Проверь профиль и доступ к этой подборке.","Обновить",()=>Refresh(this,new()));
+            return;
+        }
+        for(int i=0;i<rows.Count;i++)rows[i].Index=i+1;
+        Connection.Visibility=Loading.Visibility=Blank.Visibility=Visibility.Collapsed;
+        Rows.Visibility=Visibility.Visible;
+        var old=Rows.Items.Count;
+        PlayAll.Visibility=rows.Any(x=>!x.IsPlaylist)?Visibility.Visible:Visibility.Collapsed;
+        Rows.ItemsSource=rows.ToArray();
+        Rows.SelectedItem=rows.FirstOrDefault(x=>x.Link==current?.Link);
+        if(!keepPosition)Rows.ScrollIntoView(rows[more?Math.Min(rows.Count-1,old):0]);
+        More.Visibility=tab!="Wave"&&tab!="Files"&&tab!="Weekly"&&tab!="Daily"&&(!more||rows.Count>old)?Visibility.Visible:Visibility.Collapsed;
+        More.IsEnabled=true;More.Content="Ещё";
+        Sub.Text=(tab=="Files"?"На компьютере":tab=="Search"?lastSearch:handle!=null?"SoundCloud  /  @"+handle:"SoundCloud")+"   ·   "+rows.Count;
+        UpdateButtons();
+    }
+    internal async Task ShowTab(string key,bool reload=false,string? path=null,string? title=null,bool more=false,bool automatic=false)
+    {
+        if(closed)return;
+        if (wave is { Started:false })
+        {
+            if (key == "Wave" && !reload) return;
+            StopWave();
+        }
+        bool recommendation = IsRecommendation(key, path);
+        bool keepVisible = recommendation && tab == key && detail == null && Rows.Visibility == Visibility.Visible;
+        collectionTimer.Stop();
+        if (recommendation) collectionTimer.Start();
+        if(key!="Search")Query.Clear();
+        tab=key;detail=path;detailTitle=title;SetNav();
+        int id=++request;browsing?.Cancel();
+        browsing = null;
+        Up.Visibility=path==null?Visibility.Collapsed:Visibility.Visible;
+        Reload.Visibility=key is "Files" or "Wave"?Visibility.Collapsed:Visibility.Visible;
+        PlayAllText.Text = "Слушать";
+        PlayAll.ToolTip = null;
+        TitleText.Text=title??Label(tab);
+        if (!keepVisible) Sub.Text=key=="Files"?"MP3 и WAV":"SoundCloud";
+        if(current==null)UpdateButtons();
+        if(key=="Wave"){await OpenWave(reload,id);return;}
+        if(key=="Files"){SetRows(files);return;}
+        if (key=="Search" && lastSearch.Length==0)
+        {
+            rows=[];
+            Reload.Visibility=Visibility.Collapsed;
+            Sub.Text="Весь каталог SoundCloud";
+            BlankState("Что послушаем?", "Введи название трека или имя исполнителя в строку сверху и нажми Enter.",
+                InWave ? "Вернуться к волне" : "Включить волну", () => _ = ShowTab("Wave"));
+            return;
+        }
+        if(!more && !keepVisible){rows=[];BlankState("Загружаю музыку…","SoundCloud","",null);}
+        else if(more){More.IsEnabled=false;More.Content="Загрузка…";}
+        using var cts = new CancellationTokenSource();
+        browsing = cts;
+        var token = cts.Token;
+        try
+        {
+            if(key!="Search"&&handle==null&&(!signedIn || key is "Weekly" or "Daily"))
+            {
+                var user=await lib.Discover(token);
+                if(id!=request)return;
+                if(user==null){ ShowConnection(key);return; }
+                handle=user;signedIn=true;SetNav();
+            }
+            if(key is "Daily" or "Weekly" && handle==null) {ShowConnection(key);return;}
+            string userPath=signedIn?"/you":"/"+handle;
+            mode=path!=null||key is "Daily" or "Weekly"?"detail":key.ToLowerInvariant();
+            route=path??(key switch{
+                "Weekly"=>Links.Collection("weekly",handle!),"Daily"=>Links.Collection("new-for-you",handle!),
+                "Likes"=>userPath+"/likes","Sets"=>userPath+"/sets",
+                _=>"/search/sounds?q="+Uri.EscapeDataString(lastSearch)});
+            string address=route;
+            if (cache.TryGetValue(address, out var previous))
+            {
+                if (!recommendation && !reload) { SetRows(previous); return; }
+                if (recommendation && !keepVisible)
+                {
+                    SetRows(previous);
+                    keepVisible = true;
+                }
+            }
+            var list=await lib.ReadAsync(address,mode,more,token);
+            if(id!=request)return;
+            if(list.Count==0&&signedIn&&handle!=null&&key is "Likes" or "Sets" &&path==null)
+            {
+                list=await lib.ReadAsync("/"+handle+"/"+mode,mode,false,token);
+                if(id!=request)return;
+                if(list.Count>0)Notify("Показываю открытые записи профиля.");
+            }
+            if (signedIn && key=="Likes" && path==null)
+            {
+                foreach (var song in list.Where(x=>x.CanLike))
+                {
+                    song.IsLiked = true;
+                    confirmedLikes[song.Link] = true;
+                    foreach (var copy in Copies(song.Link)) copy.IsLiked = true;
+                }
+            }
+            if(more)list=rows.Concat(list).DistinctBy(x=>x.Link).ToList();
+            if((key=="Likes" && path==null) || recommendation) ExcludeFromWave(list);
+            if (keepVisible && list.Count == 0)
+            {
+                if (reload) Notify("SoundCloud пока не вернул треки. Показываю предыдущий список.");
+                return;
+            }
+            if (keepVisible && rows.Select(TrackInfo).SequenceEqual(list.Select(TrackInfo))) return;
+            if(list.Count!=0) cache[address]=list;
+            SetRows(list,more,keepPosition:keepVisible);
+        }
+        catch(OperationCanceledException){}
+        catch(UnauthorizedAccessException){if(id==request && !(automatic && keepVisible))ShowConnection(key);}
+        catch(Exception ex)
+        {
+            if(id!=request)return;
+            string reason=ex is InvalidDataException?ex.Message:key=="Search"?"Проверь подключение к SoundCloud и повтори поиск.":"Проверь подключение к SoundCloud или попробуй другой профиль.";
+            if(more){More.Content="Ещё";More.IsEnabled=true;Notify(reason);return;}
+            if (keepVisible)
+            {
+                if (reload) Notify(reason);
+                return;
+            }
+            BlankState("Список недоступен",reason,"Повторить",()=>Refresh(this,new()));
+        }
+        finally
+        {
+            if (ReferenceEquals(browsing, cts)) browsing = null;
+        }
+    }
+    static (string Link, string Name, string Artist, string Artwork) TrackInfo(SongItem item) =>
+        (item.Link, item.Name, item.Artist, item.Artwork);
+    void OnScroll(object sender,ScrollChangedEventArgs e){}
+    void Typing(object sender,TextChangedEventArgs e)
+    {
+        if(ClearQuery==null)return;
+        bool blank=Query.Text.Length==0;
+        SearchHint.Visibility=blank?Visibility.Visible:Visibility.Collapsed;
+        ClearQuery.Visibility=!blank?Visibility.Visible:Visibility.Collapsed;
+    }
+    void QueryKey(object sender,KeyEventArgs e){if(e.Key==Key.Enter){e.Handled=true;Search(sender,e);}}
+    async void Search(object sender,RoutedEventArgs e)
+    {
+        if(string.IsNullOrWhiteSpace(Query.Text)){OpenCatalog();return;}
+        lastSearch=Query.Text.Trim();SearchButton.Focus();await ShowTab("Search",true);
+    }
+    void ClearSearch(object sender,RoutedEventArgs e)
+    {
+        Query.Clear();
+        if (tab=="Search")
+        {
+            lastSearch="";
+            _=ShowTab("Search");
+        }
+        Query.Focus();
+    }
+    void ShowConnection(string key)
+    {
+        if (wave is { Started:false }) StopWave();
+        collectionTimer.Stop();
+        request++;browsing?.Cancel();target=key is "Files" or "Search"?"Likes":key;
+        Rows.Visibility=More.Visibility=Blank.Visibility=PlayAll.Visibility=Reload.Visibility=Up.Visibility=Visibility.Collapsed;
+        Connection.Visibility=Visibility.Visible;
+        WaveSections.Visibility = Visibility.Collapsed;
+        TitleText.Visibility = Visibility.Visible;
+        Profile.Text=handle??"";ProfileInfo.Text="";
+        TitleText.Text=Label(target);Sub.Text="SoundCloud";
+    }
+    void AccountClick(object sender,RoutedEventArgs e)=>ShowConnection(tab);
+    void HandleKey(object sender,KeyEventArgs e){if(e.Key==Key.Enter){e.Handled=true;UseProfile(sender,e);}}
+    void ProfileChanged(object sender,TextChangedEventArgs e)=>ProfileHint.Visibility=Profile.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
+    async void UseProfile(object sender,RoutedEventArgs e)
+    {
+        if(Links.Handle(Profile.Text) is not string nick){ProfileInfo.Text="Нужен ник из адреса профиля, без почты и пароля.";return;}
+        EndListening(); StopWave(); ResetLikes();
+        handle=nick;signedIn=false;cache.Clear();
+        try {Directory.CreateDirectory(folder);File.WriteAllText(Path.Combine(folder,"collection.txt"),nick);}catch{}
+        await ShowTab(target,true);
+    }
+    async void SignIn(object sender,RoutedEventArgs e)
+    {
+        bool fromHeart = sender == LikeLogin;
+        string destination = fromHeart ? tab : target;
+        Login.IsEnabled=false;
+        try
+        {
+            var env=await lib.BrowserEnvironment();
+            if(closed)return;
+            var web=new WebView2();
+            var dialog=new Window {Owner=this,Title="Вход · soundcloud.com",Background=BrushOf("#15151C"),WindowStartupLocation=WindowStartupLocation.CenterOwner,
+                Width=Math.Min(SystemParameters.WorkArea.Width-14,1080),Height=Math.Min(SystemParameters.WorkArea.Height-20,800)};
+            var panel=new DockPanel();
+            var done=new Button{Content="Готово  ·  Вернуться в плеер",Margin=new Thickness(9),Height=36,Width=254,Background=BrushOf("#332B48"),Foreground=BrushOf("#E1D2FF"),Style=(Style)FindResource(typeof(Button))};
+            done.Click+=(_,_)=>dialog.Close();
+            DockPanel.SetDock(done,Dock.Bottom);panel.Children.Add(done);panel.Children.Add(web);dialog.Content=panel;
+            dialog.Loaded+=async (_,_)=>{
+                try{
+                    await web.EnsureCoreWebView2Async(env);
+                    if(!dialog.IsVisible)return;
+                    Library.Limit(web.CoreWebView2);
+                    web.CoreWebView2.IsMuted=true;
+                    web.ZoomFactor=.85;
+                    web.CoreWebView2.Navigate("https://soundcloud.com/signin");
+                }catch{if(dialog.IsVisible)dialog.Close();}
+            };
+            dialog.ShowDialog();web.Dispose();
+            if(closed)return;
+            var profile = await lib.Discover(CancellationToken.None);
+            if (closed) return;
+            if (profile == null)
+            {
+                Notify("Вход в SoundCloud не подтверждён. Профиль оставлен без изменений.");
+                return;
+            }
+            bool keepWave = fromHeart && InWave && (handle == null || handle == profile);
+            if (!keepWave) { EndListening(); StopWave(); }
+            ResetLikes();
+            handle=profile;signedIn=true;cache.Clear();SetNav();
+            try{File.Delete(Path.Combine(folder,"collection.txt"));}catch{}
+            if (fromHeart && destination == "Wave" && !keepWave)
+                OpenCatalog();
+            else if (!fromHeart || (destination != "Wave" && destination != "Files"))
+                await ShowTab(destination, true, fromHeart ? detail : null, fromHeart ? detailTitle : null);
+            if (fromHeart) Notify("Вход выполнен. Нажми на сердце нужного трека.");
+        }
+        catch{Notify("Не удалось открыть вход в SoundCloud. Проверь WebView2.");}
+        finally{Login.IsEnabled=true;}
+    }
+    async void ClearAccount(object sender,RoutedEventArgs e)
+    {
+        if(MessageBox.Show(this,"Забыть профиль и вход в SoundCloud только в этом плеере?","Впадлу",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+        try
+        {
+            EndListening(); StopWave(); ResetLikes(); Taste.Forget(); taste = null;
+            if(current?.FilePath==null){widget.Stop();ResetNow();}
+            await lib.ForgetAsync();
+            File.Delete(Path.Combine(folder,"collection.txt"));
+            handle=null;signedIn=false;cache.Clear();images.Clear();Profile.Clear();SetNav();ProfileInfo.Text="Профиль отключён.";
+        }
+        catch{Notify("Не удалось очистить сеанс. Повтори попытку.");}
+    }
+    void ArtReady(object s,RoutedEventArgs e){if(s is Image i)Picture(i,i.DataContext as SongItem);}
+    void ArtChanged(object s,DependencyPropertyChangedEventArgs e){if(s is Image i)Picture(i,e.NewValue as SongItem);}
+    void Picture(Image view,SongItem? item)
+    {
+        view.Source=null;
+        if(item==null||item.Artwork.Length==0)return;
+        try
+        {
+            if(!images.TryGetValue(item.Artwork,out var bmp))
+            {
+                var image=new BitmapImage();
+                image.DownloadFailed+=(_,_)=>{};
+                image.DecodeFailed+=(_,_)=>{};
+                image.BeginInit();image.UriSource=new Uri(item.Artwork);image.DecodePixelWidth=96;image.EndInit();
+                if(images.Count>300)images.Clear();
+                images[item.Artwork]=bmp=image;
+            }
+            view.Source=bmp;
+        }catch{}
+    }
+}
