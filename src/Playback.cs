@@ -235,7 +235,10 @@ public partial class MainWindow
         if (SongMeter != null)
         {
             SongMeter.ScaleX=SeekBar.Value;
-            ProgressValue.Text=SeekBar.Value.ToString("0.#%");
+            ProgressValue.Text=(SeekBar.Value*100).ToString("0.#")+"%";
+            ReadPercent.Text=ProgressValue.Text;
+            ReadElapsed.Text=Elapsed.Text;
+            ReadDuration.Text=Duration.Text;
         }
     }
     void Seek(double position)
@@ -262,6 +265,8 @@ public partial class MainWindow
     {
         double percent = Volume.Percent;
         if (VolumeMeter != null) VolumeMeter.ScaleX=Math.Min(1,percent/100);
+        ReadGain.Text=(percent/100).ToString("0.####")+"×";
+        ReadGain.Foreground=Paint(percent>100?"Alert":"Positive");
         bool silent=percent==0;
         if(!silent)previousVolume=percent;
         if(source!=null)source.Gain=(float)(percent/100);

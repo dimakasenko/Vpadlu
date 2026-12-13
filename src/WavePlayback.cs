@@ -282,7 +282,7 @@ public partial class MainWindow
                         catch (Exception) when (!token.IsCancellationRequested) { }
                         if (mix.Remaining >= 5) break;
                     }
-                    if (mix.Remaining > 0) break;
+                    if (mix.Remaining >= 5) break;
                 }
             }
             token.ThrowIfCancellationRequested();

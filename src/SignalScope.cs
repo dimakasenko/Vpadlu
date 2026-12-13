@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using System.Windows.Media.Animation;
 
 namespace NaPovtore;
 
@@ -29,34 +29,118 @@ public sealed class SignalScope : FrameworkElement
     static readonly Pen Axis = Line("B3EEDECB"), Hash = Line("786F6258"), Grid = Line("4E361F");
     static readonly Brush Base = Ink("060405"), Mint = Ink("5EE39B"), Red = Ink("EF221B"),
         Off = Ink("1B0E0D"), White = Ink("F4E8DC"), Amber = Ink("F08724");
-    static readonly Typeface Typeface = new(new FontFamily("pack://application:,,,/Vpadlu;component/Fonts/#Share Tech Mono, Consolas"),FontStyles.Normal,FontWeights.Bold,FontStretches.Normal);
+    static readonly Typeface Typeface = new(new FontFamily("pack://application:,,,/Vpadlu;component/Fonts/#Share Tech Mono, pack://application:,,,/Vpadlu;component/Fonts/#Shippori Mincho B1, Consolas"),FontStyles.Normal,FontWeights.Bold,FontStretches.Normal);
     static readonly Pen[] Trails = [Line("FFDB83",1.6),Line("FF9827",1.6),Line("FF2D22",1.6)];
     static readonly Pen Pulse = Line("C1FB6FC0");
     readonly Dictionary<(string,Brush),FormattedText> labels = new();
-    readonly StreamGeometry[] history = new StreamGeometry[6];
-    RenderTargetBitmap? harmonics;
-    StreamGeometry? carrier;
+    bool historyReady;
+    readonly TranslateTransform sweep = new(), ripple = new();
+    readonly ContainerVisual viewport = new();
+    readonly DrawingVisual waveLayer = new(), pulseLayer = new();
+
+    public SignalScope()
+    {
+        ClipToBounds = true;
+        // Keep the expensive strokes in their own layers. WPF reuses their
+        // textures while moving the layers, and rerasterizes on resize/DPI.
+        waveLayer.Transform = sweep;
+        pulseLayer.Transform = ripple;
+        waveLayer.CacheMode = new BitmapCache();
+        pulseLayer.CacheMode = new BitmapCache();
+        viewport.Children.Add(waveLayer);
+        viewport.Children.Add(pulseLayer);
+        AddVisualChild(viewport);
+    }
+
+    protected override int VisualChildrenCount => 1;
+    protected override Visual GetVisualChild(int index) =>
+        index==0 ? viewport : throw new ArgumentOutOfRangeException(nameof(index));
+    bool animate;
+    double rate=1;
+    double level=1;
+    double lastUpdate;
+    internal void Animate(bool enabled, bool playing)
+    {
+        double nextRate=playing?1.0:.42;
+        if (animate == enabled && nextRate == rate) return;
+        animate=enabled;
+        rate=nextRate;
+        ResetClocks();
+    }
+
+    void ResetClocks()
+    {
+        // Retained transforms can be sampled by the WPF compositor; no UI
+        // callback is needed for each point or each display refresh.
+        void Start(TranslateTransform target,double from,double to,double period,bool bounce)
+        {
+            target.BeginAnimation(TranslateTransform.XProperty,null);
+            target.X=from;
+            if (from==to || !animate || !IsVisible || ActualWidth<=0) return;
+            var move = new DoubleAnimation(from,to,TimeSpan.FromSeconds(period/rate))
+            {
+                AutoReverse=bounce,
+                RepeatBehavior=RepeatBehavior.Forever,
+                EasingFunction=bounce ? new SineEase { EasingMode=EasingMode.EaseInOut } : null
+            };
+            Timeline.SetDesiredFrameRate(move,rate==1 ? 60 : 24);
+            target.BeginAnimation(TranslateTransform.XProperty,move);
+        }
+        if (mode==2) Start(sweep,0,-HistoryWidth(ActualWidth),12,false);
+        else Start(sweep,0,mode==0 ? -ActualWidth*.22 : 0,4.6,true);
+        Start(ripple,0,mode==0 ? -ActualWidth : 0,18,false);
+        lastUpdate = Environment.TickCount64;
+        phase = 0;
+    }
     double phase;
     int mode;
     public bool Compact { get; set; }
     public int Mode
     {
         get => mode;
-        set { mode=value; InvalidateVisual(); }
+        set
+        {
+            if (mode==value) return;
+            waveLayer.RenderOpen().Close();
+            pulseLayer.RenderOpen().Close();
+            viewport.Clip = null;
+            historyReady = false;
+            mode=value;
+            ResetClocks();
+            InvalidateVisual();
+        }
     }
 
-    internal void Advance()
+    internal void Advance(double amplitude=1)
     {
-        phase += .06;
+        if (mode==0) return;
+        phase=(Environment.TickCount64-lastUpdate)*.001*rate;
+        level=amplitude;
         InvalidateVisual();
     }
 
     protected override void OnRenderSizeChanged(SizeChangedInfo info)
     {
         base.OnRenderSizeChanged(info);
-        harmonics = null;
-        carrier = null;
-        Array.Clear(history);
+        ResetClocks();
+        historyReady=false;
+        UpdateResolution();
+    }
+
+    void UpdateResolution()
+    {
+        var dpi = VisualTreeHelper.GetDpi(this);
+        // Supersample thin curves only at low DPI and on smaller surfaces.
+        var cache = (BitmapCache)waveLayer.CacheMode;
+        cache.RenderAtScale = dpi.DpiScaleX<=1 && ActualWidth*ActualHeight < 600000 ? 1.5 : 1;
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi,DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi,newDpi);
+        labels.Clear();
+        UpdateResolution();
+        InvalidateVisual();
     }
 
     static StreamGeometry Graph(double width, Func<double,double> y, int count)
@@ -124,40 +208,25 @@ public sealed class SignalScope : FrameworkElement
             }
         }
         double period = w*.82;
-        // Rasterize the 18 long, overlapping strokes once per viewport.
-        // Panning the cached drawing avoids retessellating every frame.
+        // Draw the vector paths once per size, never per frame. Labels and
+        // rulers stay independent of the two translating layers.
         double drift = w*.115;
-        if (harmonics == null)
+        double width = w+2*drift;
+        using var strokes = waveLayer.RenderOpen();
+        for (int i=0;i<Phases.Length;i++)
         {
-            double rasterScale = Math.Min(1.5, Math.Min(2048/(w+2*drift), 1000/h));
-            var image = new RenderTargetBitmap((int)Math.Ceiling((w+2*drift)*rasterScale),
-                (int)Math.Ceiling(h*rasterScale),96*rasterScale,96*rasterScale,PixelFormats.Pbgra32);
-            var view = new DrawingVisual();
-            using (var strokes = view.RenderOpen())
-            {
-                for (int i=0;i<Phases.Length;i++)
-                {
-                    double channel = (i-9)/9d;
-                    double dx = (.54 + channel*.23 - .072*channel*channel)*w+drift;
-                    double width = w+2*drift;
-                    var curve = Graph(width, t => center-amplitude*Math.Cos((t*width-dx)*2*Math.PI/period),360);
-                    strokes.DrawGeometry(null, Phases[i], curve);
-                }
-            }
-            image.Render(view);
-            image.Freeze();
-            harmonics=image;
+            double channel = (i-9)/9d;
+            double dx = (.54 + channel*.23 - .072*channel*channel)*w+drift;
+            var curve = Graph(width, t => center-amplitude*Math.Cos((t*width-dx)*2*Math.PI/period),240);
+            strokes.DrawGeometry(null, Phases[i], curve);
         }
-        double x0 = drift*(Math.Sin(phase*.68)-1);
-        dc.DrawImage(harmonics,new Rect(x0,0,w+2*drift,h));
         if (!Compact)
         {
-            carrier ??= Graph(w*2,x=>Math.Sin(x*38*Math.PI)*amplitude*.26,1000);
-            dc.PushTransform(new TranslateTransform(-(phase*.055%1)*w,center));
-            dc.PushOpacity(.46);
-            dc.DrawGeometry(null,Pulse,carrier);
-            dc.Pop();
-            dc.Pop();
+            using var pulses = pulseLayer.RenderOpen();
+            var carrier = Graph(w*2,x=>center+Math.Sin(x*38*Math.PI)*amplitude*.26,560);
+            pulses.PushOpacity(.48);
+            pulses.DrawGeometry(null,Pulse,carrier);
+            pulses.Pop();
         }
     }
 
@@ -170,7 +239,7 @@ public sealed class SignalScope : FrameworkElement
             double x=12+cell*i;
             int value=(int)Math.Clamp(10+5*Math.Sin(phase*2.2+i*.74)+3*Math.Sin(phase*3.1-i*.43)
                                       +2*Math.Sin(phase*7+i*.15),1,20);
-            value=(int)Math.Ceiling(value*rows/20.0);
+            value=(int)Math.Ceiling(value*rows/20.0*level);
             for (int j=0;j<rows;j++)
             {
                 Brush fill = j>=value ? Off : Compact ? (value<4?Red:Mint) : j>=17 ? Red : j>=14 ? Amber : Mint;
@@ -187,10 +256,36 @@ public sealed class SignalScope : FrameworkElement
         return (channel%3)*22 + 10*Math.Sin(2*x+channel) + 4*Math.Sin(7*x-channel) + Math.Sin(43*x+channel);
     }
 
+    double HistoryWidth(double w) => Math.Max(1,w-(!Compact && w>=535 ? 265 : 130));
+
     void History(DrawingContext dc,double w,double h)
     {
+        bool detailed = !Compact && w>=535;
         int channels = Math.Clamp((int)(h/19), 2, 6);
-        double width = w-130, pitch = (h-6)/channels;
+        double width = HistoryWidth(w), pitch = (h-(detailed ? 36 : 6))/channels;
+        if (!historyReady)
+        {
+            viewport.Clip = new RectangleGeometry(new Rect(64,0,width,h));
+            using var strokes = waveLayer.RenderOpen();
+            strokes.PushTransform(new TranslateTransform(64,0));
+            for (int i=0;i<channels;i++)
+            {
+                double center = 3 + pitch*(i+.5);
+                var trace = Graph(width*2,t=>center-pitch*Offset(t*2,i)/245,480);
+                strokes.DrawGeometry(null,Trails[i%3],trace);
+            }
+            strokes.Pop();
+            historyReady=true;
+        }
+        if (detailed)
+        {
+            for (int i=0;i<=4;i++)
+            {
+                double x=64+width*i/4;
+                dc.DrawLine(Trails[1],new Point(x,h-30),new Point(x,h-25));
+                Label(dc,i==4 ? "現在" : (i*3-12)+" s",x,h-20,i==4 ? White : Amber);
+            }
+        }
         for (int i=0;i<channels;i++)
         {
             int color = i%3;
@@ -199,19 +294,17 @@ public sealed class SignalScope : FrameworkElement
             Label(dc,"CH "+(i+1).ToString("00"),35,y-6,ink);
             var box = new Rect(64,y-.37*pitch,width,.74*pitch);
             dc.DrawRectangle(Off,Grid,box);
-            dc.PushClip(new RectangleGeometry(box));
             dc.DrawLine(Grid,new Point(box.Left,y),new Point(box.Right,y));
-            history[i] ??= Graph(width*2,t=>{
-                return y - pitch*Offset(t*2,i)/245;
-            },480);
-            dc.PushTransform(new TranslateTransform(box.Left-width*(phase/12%1),0));
-            dc.DrawGeometry(null,Trails[color],history[i]);
-            dc.Pop();
-            dc.Pop();
             dc.DrawLine(Trails[1],box.TopRight,box.BottomRight);
-            dc.DrawRectangle(null,Trails[color],new Rect(w-56,y-pitch*.35,46,pitch*.7));
             int value = (int)Math.Round(Offset(1+phase/12%1,i));
-            Label(dc,value.ToString("+0;-0;0")+"°",w-33,y-6,ink);
+            Label(dc,value.ToString("+0;-0;0")+"°",box.Right+33,y-6,ink);
+            if (detailed)
+            {
+                var status = new Rect(w-134,y-pitch*.35,119,pitch*.7);
+                dc.DrawRectangle(color==2 ? Red : null,color==0 ? Grid : Trails[color],status);
+                Label(dc,color switch {0=>"同期",1=>"偏差",_=>"位相逸脱"},w-75,y-8,color==2 ? Base : ink);
+            }
+            else dc.DrawRectangle(null,Trails[color],new Rect(w-56,y-pitch*.35,46,pitch*.7));
         }
     }
 }

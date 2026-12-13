@@ -11,7 +11,7 @@ namespace NaPovtore;
 public partial class MainWindow
 {
     bool eva = true;
-    readonly DispatcherTimer frame = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(60) };
+    readonly DispatcherTimer frame = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(65) };
     readonly DispatcherTimer wallClock = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
     bool showLocalTime;
     bool Motion => eva && SystemParameters.ClientAreaAnimation && WindowState != WindowState.Minimized && !closed;
@@ -28,13 +28,27 @@ public partial class MainWindow
         catch (Exception ex) when (StorageError(ex)) { }
         frame.Tick += (_, _) => RenderScopes();
         wallClock.Tick += (_, _) => UpdateClockFace();
-        Closed += (_, _) => { frame.Stop(); wallClock.Stop(); };
+        Closed += (_, _) => { frame.Stop(); wallClock.Stop(); UpdateMotion(); };
         IsVisibleChanged += (_, _) => UpdateMotion();
         LargeScope.IsVisibleChanged += (_, _) => UpdateMotion();
         Digital.IsVisibleChanged += (_, _) => UpdateMotion();
         FullScope.IsVisibleChanged += (_, _) => UpdateMotion();
+        Meters.IsVisibleChanged += (_, _) => UpdateMotion();
+        Traces.IsVisibleChanged += (_, _) => UpdateMotion();
         AddHandler(Button.PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(PressEffect), true);
         Root.SizeChanged += (_,_) => AdaptMonitor();
+        Loaded += (_,_) =>
+        {
+            if (!Motion) return;
+            foreach (var (panel,delay) in new (UIElement,int)[]{(TrackModule,0),(PhasePanel,65),(LevelPanel,125),(HistoryPanel,180),(SourcePanel,220)})
+            {
+                var fade = new DoubleAnimationUsingKeyFrames { FillBehavior=FillBehavior.Stop };
+                fade.KeyFrames.Add(new DiscreteDoubleKeyFrame(0,TimeSpan.Zero));
+                fade.KeyFrames.Add(new DiscreteDoubleKeyFrame(0,TimeSpan.FromMilliseconds(delay)));
+                fade.KeyFrames.Add(new LinearDoubleKeyFrame(1,TimeSpan.FromMilliseconds(delay+170)));
+                panel.BeginAnimation(OpacityProperty,fade);
+            }
+        };
         LoadPalette();
     }
 
@@ -107,9 +121,29 @@ public partial class MainWindow
     void AdaptMonitor()
     {
         if (MonitorSpace == null) return;
+        SideScale.ScaleX=SideScale.ScaleY=eva ? Math.Clamp((Root.ActualHeight-174)/394, .75, 1) : 1;
         MonitorSpace.Visibility = eva && tab!="Home" && Root.ActualWidth>=867 ? Visibility.Visible : Visibility.Collapsed;
-        Gauges.Visibility = Root.ActualHeight>=645 ? Visibility.Visible : Visibility.Collapsed;
         UpdateMotion();
+    }
+
+    void ResizeInstruments(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Height<370;
+        Gauges.Visibility = Telemetry.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        UpdateUpcoming();
+    }
+
+    void UpdateUpcoming()
+    {
+        int position = current == null ? -1 : queue.IndexOf(current);
+        int count = Instruments.ActualHeight < 285 ? 2 : 3;
+        Upcoming.Tag = Instruments.ActualHeight >= 399 ? "Detailed" : null;
+        var following = queue.Skip(position+1).Where(t=>wave==null || !wave.Mix.Unavailable.Contains(t.Link)).Take(count).ToArray();
+        if (Upcoming.ItemsSource is SongItem[] existing && existing.SequenceEqual(following)) return;
+        Upcoming.ItemsSource = following;
+        Upcoming.Visibility = following.Length>0 ? Visibility.Visible : Visibility.Collapsed;
+        SourcePaths.Visibility = following.Length>0 ? Visibility.Collapsed : Visibility.Visible;
+        SourceTitle.Text = following.Length>0 ? "次曲" : "音源選択";
     }
 
     void ChooseClock(object sender,RoutedEventArgs e)
@@ -166,6 +200,7 @@ public partial class MainWindow
         FullScope.Mode = mode ?? 0;
         ScopeTitle.Text = mode switch { 1 => "出力強度", 2 => "位相偏差履歴", _ => "同調波形" };
         PhaseMode.ToolTip = mode.HasValue ? "一覧に戻る" : "拡大";
+        UpdateMotion();
         Reveal(PhasePanel);
     }
 
@@ -176,6 +211,8 @@ public partial class MainWindow
     }
 
     string Brand => eva ? "面倒" : "Впадлу";
+    void UpdateQueueConsole() => QueueConsole.Visibility =
+        eva && tab == "Queue" && current != null ? Visibility.Visible : Visibility.Collapsed;
     internal bool IsRunning => running;
     void UpdateDashboard()
     {
@@ -187,11 +224,12 @@ public partial class MainWindow
         SourceCode.Text = current == null ? "—" : current.FilePath == null ? "SC" : current.Origin;
         int position = current==null ? -1 : queue.IndexOf(current);
         QueuePosition.Text = $"{position+1:D2} / {queue.Count:D2}";
-        var following = queue.Skip(position+1).Where(t=>wave==null || !wave.Mix.Unavailable.Contains(t.Link)).Take(3).ToArray();
-        Upcoming.ItemsSource = following;
-        Upcoming.Visibility = following.Length>0 ? Visibility.Visible : Visibility.Collapsed;
-        SourcePaths.Visibility = following.Length>0 ? Visibility.Collapsed : Visibility.Visible;
-        SourceTitle.Text = following.Length>0 ? "次曲" : "音源選択";
+        UpdateUpcoming();
+        if (Motion && current != null && !string.Equals(current.Name,DashboardTitle.Text,StringComparison.Ordinal))
+        {
+            Reveal(TrackModule);
+            Reveal(Upcoming);
+        }
         DashboardTitle.Text = current?.Name ?? Local("Выбери трек");
         DashboardTitle.FontFamily = current==null ? (FontFamily)FindResource("DisplayFace") : new FontFamily("Segoe UI");
         DashboardTitle.ToolTip = current?.Name;
@@ -203,12 +241,15 @@ public partial class MainWindow
             current.Artist+"  ·  "+(InWave ? Label("Wave") : current.Origin);
         NowBy.ToolTip=NowBy.Text;
         QueueSummary.Text = Label("Queue")+"  /  "+queue.Count.ToString("D2");
+        UpdateQueueConsole();
         if (tab=="Queue" && current!=null) Sub.Text=$"{queue.IndexOf(current)+1:D2}  /  {queue.Count:D2}";
     }
 
     bool ShowSmall => Digital.IsVisible;
     void UpdateMotion()
     {
+        foreach (var panel in new[]{ FullScope, LargeScope, Traces, Meters })
+            panel.Animate(Motion && IsVisible && panel.IsVisible,running);
         if (!eva || closed) { frame.Stop(); wallClock.Stop(); return; }
         wallClock.IsEnabled = WallTime && (ShowSmall || BigClock.IsVisible) && WindowState != WindowState.Minimized;
         ClockLabel.Text = WallTime ? "現在時刻" : "残時間";
@@ -221,18 +262,22 @@ public partial class MainWindow
             b.Background = activeMode ? Paint("Alert") : Brushes.Transparent;
         }
         UpdateClockFace();
-        bool active = Motion && IsVisible && (FullScope.IsVisible || LargeScope.IsVisible);
+        bool active = Motion && IsVisible && FullScope.IsVisible && (running || expanded!=0);
+        var interval = TimeSpan.FromMilliseconds(running ? 65 : 130);
+        if (frame.Interval != interval) frame.Interval=interval;
         if (frame.IsEnabled != active) frame.IsEnabled = active;
-
+        if (active) RenderScopes();
     }
 
     void RenderScopes()
     {
         if (!Motion) { UpdateMotion(); return; }
-        if (FullScope.IsVisible) FullScope.Advance();
-        else if (LargeScope.IsVisible) LargeScope.Advance();
+        // Slow meters when idle. A paused track settles at the baseline.
+        double energy = current==null || loading ? .92 : !running || Volume.Percent==0 ? 0 :
+            Math.Clamp(.55+.16*Math.Log10(Volume.Percent+1),.55,1);
+        if (FullScope.IsVisible) FullScope.Advance(energy);
         if (!WallTime && running) UpdateClockFace();
-        if (Meters.IsVisible) Meters.Advance();
+        if (Meters.IsVisible) Meters.Advance(energy);
         if (Traces.IsVisible) Traces.Advance();
     }
 

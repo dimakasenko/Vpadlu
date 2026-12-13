@@ -105,6 +105,7 @@ public partial class MainWindow:Window
         DockQueue.Visibility = HomePanel.Visibility;
         SearchBar.Visibility = tab=="Search" ? Visibility.Visible : Visibility.Collapsed;
         CollectionTabs.Visibility = library ? Visibility.Visible : Visibility.Collapsed;
+        UpdateQueueConsole();
         if (library) librarySection=tab;
         foreach (var b in new[]{HomeTab,SearchTab,WaveTab,LibraryTab,QueueTab,WeeklyTab,DailyTab,LikesTab,SetsTab,FilesTab})
         {

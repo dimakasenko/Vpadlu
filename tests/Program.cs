@@ -277,7 +277,7 @@ static class Program
         string profile = Path.GetFullPath("build/studioQA/ui-" + Guid.NewGuid());
         var w = new MainWindow(true, profile);
         w.Show();
-        await Task.Delay(350);
+        await Task.Delay(550);
         Capture(w,"eva-start");
         static IEnumerable<GlyphRun> FindGlyphs(Drawing? drawing)
         {
@@ -292,8 +292,17 @@ static class Program
         Check(w.tab=="Home" && w.FullScope.IsVisible && w.BigClock.IsVisible, "EVA homepage by default");
         Check(w.Title=="面倒" && w.FindName("FxButton")==null && w.LibraryTab.ContextMenu!=null,
             "Japanese title and no persistent effects or account buttons");
+        Click(w.PhaseMode);
         await Task.Delay(250);
         Capture(w,"eva-phase");
+        var frames = 0;
+        var sample = System.Diagnostics.Stopwatch.StartNew();
+        void CountFrame(object? sender, EventArgs e) => frames++;
+        CompositionTarget.Rendering += CountFrame;
+        try { await Task.Delay(1700); }
+        finally { CompositionTarget.Rendering -= CountFrame; }
+        Console.WriteLine($"WPF composition callbacks/s: {frames/sample.Elapsed.TotalSeconds:F1}, tier: {RenderCapability.Tier >> 16}");
+        Check(w.FullScope.IsVisible && !w.Meters.IsVisible, "Only the selected instrument is shown");
         Click(w.PhaseMode);
         Click(w.LevelsMode);
         await Task.Delay(250);
@@ -329,6 +338,9 @@ static class Program
         await Task.Delay(250);
         Capture(w,"eva-home");
         Click(w.DockQueue);
+        await Task.Delay(250);
+        Capture(w,"eva-queue");
+        Check(w.QueueConsole.IsVisible,"Queue monitor shows the playing track");
         Check(w.tab=="Queue" && w.rows.Count==3 && w.current==selected,"Open queue without interrupting playback");
         w.RunGlobalCommand(2);
         Check(w.current==w.rows[1], "Moving through the queue updates the selected track");
@@ -339,6 +351,8 @@ static class Program
         Click(w.HomeTab);
         Click(w.ThemeButton);
         Click(w.ClassicTheme);
+        await Task.Delay(240);
+        Capture(w,"classic-playing");
         Check(w.current != null && w.IsRunning, "Switching themes keeps playing");
         Click(w.ThemeButton); Click(w.EvaTheme);
         w.Width = w.MinWidth;
@@ -525,12 +539,35 @@ static class Program
         Check(w.Volume.Limit == 300 && w.Volume.Percent == 300 &&
             await web.ExecuteScriptAsync("boostReady && !disabled && volume===300") == "true",
             "SoundCloud output processor active at 300%");
+        w.ConfirmLike(track!,false);
+        Check(!track!.IsLiked, "Confirmed unlike");
+        w.Volume.Percent = 74;
+        await Task.Delay(180);
         Capture(w, "global-search");
+        await w.ShowTab("Home");
+        await Task.Delay(380);
+        Capture(w, "cloud-home");
+        foreach (var (button, name) in new[] { (w.PhaseMode,"phase"), (w.LevelsMode,"levels"), (w.HistoryMode,"history") })
+        {
+            Click(button);
+            await Task.Delay(360);
+            Capture(w,"cloud-"+name);
+            Click(w.PhaseMode);
+        }
+        Click(w.ThemeButton); Click(w.ClassicTheme);
+        await Task.Delay(250);
+        Capture(w,"cloud-classic");
+        Click(w.ThemeButton); Click(w.EvaTheme);
+        Check(w.current==track && w.widget.Playing,"Switching instruments and themes keeps the SoundCloud stream playing");
+        Click(w.DockQueue);
+        await Task.Delay(300);
+        Capture(w, "cloud-queue");
+        Click(w.SearchTab);
+        await Task.Delay(350);
         w.Width = w.MinWidth;
         await Task.Delay(100);
         Capture(w, "global-narrow");
-        w.ConfirmLike(track!,false);
-        Check(!track!.IsLiked, "Confirmed unlike");
+        w.Volume.Percent = 300;
         Click(w.MuteButton);
         Check(w.Volume.Percent == 0, "Boosted playback mutes");
         Click(w.MuteButton);
