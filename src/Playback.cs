@@ -84,7 +84,9 @@ public partial class MainWindow
         if(!queue.Contains(item))queue=[item];
         EndListening(skipped: current != item);
         var id=++turn;
-        Release();widget.Stop();
+        Release();
+        lib.ReleaseIdle();
+        if (item.FilePath != null) widget.Stop();
         current=item;running=ended=false;loading=true;
         NowLike.DataContext=item;
         ConfigureVolume();
@@ -111,7 +113,7 @@ public partial class MainWindow
         catch(Exception)
         {
             if(id!=turn||closed)return;
-            Release();running=loading=false;UpdateButtons();
+            Release();widget.Stop();running=loading=false;UpdateButtons();
             if (InWave) { WaveUnavailable(); return; }
             Notify(item.FilePath!=null?"Не удалось открыть файл или устройство вывода.":"Не удалось запустить SoundCloud. Проверь подключение.");
         }
@@ -175,7 +177,7 @@ public partial class MainWindow
     void TogglePlay(object? sender,RoutedEventArgs e)
     {
         if(current==null){if(rows.Any(x=>!x.IsPlaylist))StartList(this,e);else if(tab=="Files")Choose(this,e);return;}
-        if(loading){widget.Stop();loading=false;UpdateButtons();return;}
+        if(loading){++turn;widget.Stop();loading=false;UpdateButtons();return;}
         if(!running){Resume();return;}
         if(output!=null)output.Pause();else widget.Pause();
         running=false;UpdateButtons();
@@ -207,7 +209,12 @@ public partial class MainWindow
         RepeatButton.Foreground=repeat?(Brush)FindResource("Accent"):Brushes.LightGray;
         RepeatButton.Background=repeat?BrushOf("#443858"):Brushes.Transparent;
         RepeatButton.ToolTip=repeat?"Повтор трека включён (R)":"Повторять трек (R)";
-        timer.IsEnabled=running;
+        UpdateClock();
+    }
+    void UpdateClock()
+    {
+        // The SoundCloud widget already pushes position events.
+        timer.IsEnabled = !closed && running && source != null && WindowState != WindowState.Minimized;
         Tick();
     }
     static string Time(double s)
@@ -217,7 +224,7 @@ public partial class MainWindow
     }
     void Tick()
     {
-        if(drag||closed)return;
+        if(drag||closed||WindowState==WindowState.Minimized)return;
         double total=Seconds;
         SeekBar.IsEnabled=total>0;
         SeekBar.Value=ended?1:total>0?Math.Clamp(Clock/total,0,1):0;

@@ -102,7 +102,7 @@ public partial class MainWindow
                 if (name != null) { handle = name; signedIn = true; SetNav(); }
             }
             catch (Exception) { /* Listening history can still provide the starting point. */ }
-            finally { if (browsing == discovery) browsing = null; }
+            finally { if (browsing == discovery) browsing = null; lib.ReleaseIdle(); }
         }
         if (id != request || closed) return;
         var session = wave = new WaveSession(Taste, new Library(Root,folder));
@@ -192,7 +192,7 @@ public partial class MainWindow
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
-            var next = await page.ReadAsync(address, "likes", true, timeout.Token);
+            var next = await page.ReadAsync(address, "likes", true, timeout.Token, session.KnownLikes.Count);
             if (wave != session || closed) return;
             var extra = next.Where(x=>session.KnownLikes.Add(x.Link)).ToList();
             if (extra.Count == 0)
@@ -204,7 +204,7 @@ public partial class MainWindow
             ExcludeFromWave(extra);
         }
         catch (Exception) { /* Already known exclusions stay in effect. */ }
-        finally { session.CheckingLikes = false; }
+        finally { session.CheckingLikes = false; page.ReleaseIdle(); }
     }
 
     void ExcludeFromWave(List<SongItem> items)
@@ -225,7 +225,9 @@ public partial class MainWindow
         // The exclusion lists are never used as a playback queue.
         if (!cache.TryGetValue(address, out var list))
         {
-            using var page = new Library(Root,folder);
+            // Share the station reader across filters. Only the likes page
+            // needs independent scroll state while the station is loading.
+            var page = session.Reader;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
             try
@@ -279,6 +281,7 @@ public partial class MainWindow
             return added > 0;
         }
         catch (Exception) when (token.IsCancellationRequested) { return false; }
+        finally { session.Reader.ReleaseIdle(); }
     }
 
     Task<bool> Refill(WaveSession session)

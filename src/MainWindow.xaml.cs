@@ -18,8 +18,8 @@ public partial class MainWindow:Window
     internal readonly Widget widget;
     readonly List<SongItem> files=[];
     internal List<SongItem> rows=[];
-    readonly Dictionary<string,List<SongItem>> cache=new();
-    readonly Dictionary<string,BitmapSource> images=new();
+    internal readonly RecentCache<List<SongItem>> cache = new(24);
+    readonly RecentCache<BitmapSource> images = new(96);
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(180)};
     readonly DispatcherTimer infoTimer=new(){Interval=TimeSpan.FromSeconds(6)};
     readonly DispatcherTimer collectionTimer = new(DispatcherPriority.Background)
@@ -52,6 +52,11 @@ public partial class MainWindow:Window
         SourceInitialized+=(_,_)=>{int dark=1;DwmSetWindowAttribute(new WindowInteropHelper(this).Handle,20,ref dark,4);};
         if (!test || testGlobalKeys) SourceInitialized += (_, _) => InitializeGlobalKeys();
         timer.Tick+=(_,_)=>Tick();
+        StateChanged += (_, _) =>
+        {
+            if (WindowState == WindowState.Minimized) lib.ReleaseIdle();
+            UpdateClock();
+        };
         infoTimer.Tick+=(_,_)=>{Banner.Visibility=Visibility.Collapsed;infoTimer.Stop();};
         collectionTimer.Tick += async (_, _) =>
         {
@@ -199,7 +204,7 @@ public partial class MainWindow:Window
         if (!keepVisible) Sub.Text=key=="Files"?"MP3 и WAV":"SoundCloud";
         if(current==null)UpdateButtons();
         if(key=="Wave"){await OpenWave(reload,id);return;}
-        if(key=="Files"){SetRows(files);return;}
+        if(key=="Files"){lib.ReleaseIdle();SetRows(files);return;}
         if (key=="Search" && lastSearch.Length==0)
         {
             rows=[];
@@ -240,11 +245,11 @@ public partial class MainWindow:Window
                     keepVisible = true;
                 }
             }
-            var list=await lib.ReadAsync(address,mode,more,token);
+            var list=await lib.ReadAsync(address,mode,more,token,rows.Count);
             if(id!=request)return;
             if(list.Count==0&&signedIn&&handle!=null&&key is "Likes" or "Sets" &&path==null)
             {
-                list=await lib.ReadAsync("/"+handle+"/"+mode,mode,false,token);
+                list=await lib.ReadAsync("/"+handle+"/"+mode,mode,more,token,rows.Count);
                 if(id!=request)return;
                 if(list.Count>0)Notify("Показываю открытые записи профиля.");
             }
@@ -285,6 +290,7 @@ public partial class MainWindow:Window
         finally
         {
             if (ReferenceEquals(browsing, cts)) browsing = null;
+            if (tab == "Files" || WindowState == WindowState.Minimized) lib.ReleaseIdle();
         }
     }
     static (string Link, string Name, string Artist, string Artwork) TrackInfo(SongItem item) =>
@@ -412,7 +418,6 @@ public partial class MainWindow:Window
                 image.DownloadFailed+=(_,_)=>{};
                 image.DecodeFailed+=(_,_)=>{};
                 image.BeginInit();image.UriSource=new Uri(item.Artwork);image.DecodePixelWidth=96;image.EndInit();
-                if(images.Count>300)images.Clear();
                 images[item.Artwork]=bmp=image;
             }
             view.Source=bmp;

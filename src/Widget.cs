@@ -29,7 +29,7 @@ internal sealed class Widget(Window owner,Library library,bool test) : IDisposab
     internal async Task LoadAsync(string url,double volume,bool start)
     {
         if(!Links.Trusted(url)) throw new ArgumentException();
-        Stop();
+        Stop(unload: false);
         int request=serial;
         level=volume; playWhenReady=start;
         await guard.WaitAsync();
@@ -39,9 +39,10 @@ internal sealed class Widget(Window owner,Library library,bool test) : IDisposab
             if(core==null)
             {
                 var env=await CoreWebView2Environment.CreateAsync(userDataFolder:Path.Combine(library.BasePath,"Sound"),options:new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required"));
-                if(closed)return;
-                controller=await env.CreateCoreWebView2ControllerAsync(new WindowInteropHelper(owner).Handle);
-                if(closed){controller.Close();return;}
+                if(closed || request!=serial)return;
+                var created=await env.CreateCoreWebView2ControllerAsync(new WindowInteropHelper(owner).Handle);
+                if(closed || request!=serial){created.Close();return;}
+                controller=created;
                 controller.Bounds=new System.Drawing.Rectangle(-600,-420,500,240);
                 controller.IsVisible=true;
                 core=controller.CoreWebView2;
@@ -125,14 +126,22 @@ internal sealed class Widget(Window owner,Library library,bool test) : IDisposab
     internal void Play(){playWhenReady=true;Command("play");}
     internal void Pause(){playWhenReady=false;Command("pause");}
     internal void Seek(double seconds) {Position=Math.Clamp(seconds,0,Duration);Command("seek",Position);}
-    internal void Stop()
+    internal void Stop(bool unload = true)
     {
-        serial++; Loaded=false; Playing=false;Duration=Position=0;
-        if(core!=null && !closed){core.IsMuted=true;core.Navigate("about:blank");}
+        serial++; Loaded=false; Playing=false;playWhenReady=false;Duration=Position=0;
+        page = [];
+        if (unload)
+        {
+            if (core != null) core.WebMessageReceived -= Message;
+            controller?.Close();
+            controller = null;
+            core = null;
+        }
+        else if(core!=null && !closed){core.IsMuted=true;core.Navigate("about:blank");}
     }
     public void Dispose()
     {
-        closed=true; serial++; controller?.Close();core=null;
+        closed=true; Stop();
     }
     const string Template="""
 <!DOCTYPE html><html><head><meta charset="UTF-8"></head><body style="margin:0">

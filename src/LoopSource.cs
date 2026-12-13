@@ -120,7 +120,9 @@ internal sealed class LoopSource : ISampleProvider, IDisposable
         if (level <= 1f)
         {
             limiterGain = 1f;
-            for (int i = 0; i < samples.Length; i++) samples[i] *= level;
+            if (level == 0) samples.Clear();
+            else if (level != 1f)
+                for (int i = 0; i < samples.Length; i++) samples[i] *= level;
             return;
         }
 

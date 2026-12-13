@@ -184,8 +184,7 @@ static class Program
             await start;
             Console.WriteLine($"Wave {w.rows.Count} rows | {w.EmptyTitle.Text} {w.EmptyText.Text} {w.Message.Text}");
             Check(w.rows.Count >= 3 && w.current != null, "One click starts a station using a real public profile");
-            var cache=(Dictionary<string,List<SongItem>>)typeof(MainWindow).GetField("cache",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(w)!;
-            var excluded = cache.Values.SelectMany(x=>x).Select(t=>t.Link).ToHashSet();
+            var excluded = w.cache.Values.SelectMany(x=>x).Select(t=>t.Link).ToHashSet();
             Console.WriteLine("Excluded " + excluded.Count);
             Check(excluded.Count > 0 && !w.rows.Any(t => excluded.Contains(t.Link)), "Live recommendations exclude profile collections");
             for(int i=0;i<165 && w.widget.Position<0.7;i++) await Task.Delay(200);
