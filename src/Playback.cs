@@ -22,7 +22,7 @@ public partial class MainWindow
     static bool Supported(string s)=>Path.GetExtension(s).ToLowerInvariant() is ".wav" or ".mp3";
     void Choose(object sender,RoutedEventArgs e)
     {
-        var picker=new OpenFileDialog{Multiselect=true,Title="Выбери музыку",Filter="MP3 и WAV|*.mp3;*.wav"};
+        var picker=new OpenFileDialog{Multiselect=true,Title=eva?"音楽を選択":"Выбери музыку",Filter=Local("MP3 и WAV")+"|*.mp3;*.wav"};
         if(picker.ShowDialog(this)==true) _ = AddFiles(picker.FileNames);
     }
     void Dragging(object sender,DragEventArgs e){e.Effects=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;e.Handled=true;}
@@ -60,6 +60,7 @@ public partial class MainWindow
     {
         ++turn;Release();queue.Clear();current=null;NowLike.DataContext=null;running=loading=ended=false;NowArt.Source=null;
         ConfigureVolume();
+        Title=Brand;
         NowTitle.Text="Выбери трек";NowBy.Text="Файлы или SoundCloud";timer.Stop();
         UpdateButtons();
     }
@@ -93,9 +94,8 @@ public partial class MainWindow
         repeat=InWave ? wave!.Repeating : item.FilePath!=null?localLoop:streamLoop;
         Banner.Visibility=Visibility.Collapsed;
         NowTitle.Text=item.Name;NowTitle.ToolTip=item.Name;
-        NowBy.Text=item.Artist+"  ·  "+(InWave ? "Моя волна" : item.Origin);NowBy.ToolTip=NowBy.Text;
         Picture(NowArt,item);Rows.SelectedItem=rows.FirstOrDefault(x=>x.Link==item.Link);
-        Title=item.Name+" — Впадлу";UpdateButtons();
+        UpdateButtons();
         WaveTrackChanged();
         try
         {
@@ -121,7 +121,7 @@ public partial class MainWindow
     void Stopped(object? sender,StoppedEventArgs e)
     {
         Dispatcher.InvokeAsync(()=>{
-            if(output==null||sender!=output||output.PlaybackState!=PlaybackState.Stopped)return;
+            if(output==null||sender!=output||output.PlaybackState!=NAudio.Wave.PlaybackState.Stopped)return;
             if(e.Exception!=null){running=false;UpdateButtons();Notify("Звук прерван. Проверь устройство вывода.");}
             else Finished();
         });
@@ -204,11 +204,13 @@ public partial class MainWindow
         if(current==null)repeat=tab=="Files"?localLoop:streamLoop;
         PlayIcon.Data=(Geometry)FindResource(running||loading?"Pause":"Start");
         PlayIcon.Margin=new Thickness(running||loading?0:4,0,0,0);
-        PlayButton.ToolTip=loading?"Отменить загрузку":running?"Пауза (пробел)":"Воспроизвести (пробел)";
+        PlayButton.ToolTip=Local(loading?"Отменить загрузку":running?"Пауза (пробел)":"Воспроизвести (пробел)");
         Prev.IsEnabled=Next.IsEnabled=queue.Count>0;
-        RepeatButton.Foreground=repeat?(Brush)FindResource("Accent"):Brushes.LightGray;
-        RepeatButton.Background=repeat?BrushOf("#443858"):Brushes.Transparent;
-        RepeatButton.ToolTip=repeat?"Повтор трека включён (R)":"Повторять трек (R)";
+        RepeatButton.Foreground=Paint(repeat?"Accent":"Neutral");
+        RepeatButton.Background=repeat?Paint("OnRepeat"):Brushes.Transparent;
+        RepeatButton.ToolTip=Local(repeat?"Повтор трека включён (R)":"Повторять трек (R)");
+        UpdateDashboard();
+        UpdateMotion();
         UpdateClock();
     }
     void UpdateClock()
@@ -229,6 +231,12 @@ public partial class MainWindow
         SeekBar.IsEnabled=total>0;
         SeekBar.Value=ended?1:total>0?Math.Clamp(Clock/total,0,1):0;
         Elapsed.Text=loading?"…":Time(total*SeekBar.Value);Duration.Text=Time(total);
+        UpdateClockFace();
+        if (SongMeter != null)
+        {
+            SongMeter.ScaleX=SeekBar.Value;
+            ProgressValue.Text=SeekBar.Value.ToString("0.#%");
+        }
     }
     void Seek(double position)
     {
@@ -246,26 +254,34 @@ public partial class MainWindow
     void ConfigureVolume(bool boostAvailable = true)
     {
         Volume.Limit = boostAvailable ? MaxVolume : 100;
-        Volume.ToolTip = boostAvailable
+        Volume.ToolTip = eva ? (boostAvailable ? "音量  0.01% – 300%" : "音量  0.01% – 100%") : boostAvailable
             ? $"Громкость от 0,01% до {MaxVolume}%. Колесо мыши регулирует тихий звук точнее. Выше 100% работает ограничитель пиков."
             : "Для этого трека SoundCloud доступно до 100%";
     }
     void ApplyVolume()
     {
         double percent = Volume.Percent;
+        if (VolumeMeter != null) VolumeMeter.ScaleX=Math.Min(1,percent/100);
         bool silent=percent==0;
         if(!silent)previousVolume=percent;
         if(source!=null)source.Gain=(float)(percent/100);
         widget.Volume(percent);
         Percent.Text=$"{percent:0.##}%";
-        Percent.Foreground = percent > 100 ? (Brush)FindResource("Accent") : BrushOf("#E1DEEE");
+        Percent.Foreground = Paint(percent > 100 ? "Accent" : "ButtonText");
         SpeakerIcon.Data=(Geometry)FindResource(silent?"Muted":"Speaker");
-        MuteButton.ToolTip=silent?"Включить звук":"Выключить звук";
+        MuteButton.ToolTip=Local(silent?"Включить звук":"Выключить звук");
     }
     void VolumeWheel(object sender,MouseWheelEventArgs e){Volume.Step(Math.Sign(e.Delta));e.Handled=true;}
     void Mute(object sender,RoutedEventArgs e)=>Volume.Percent=Volume.Percent==0?previousVolume:0;
     void KeyPressed(object sender,KeyEventArgs e)
     {
+        if (ThemePicker.IsVisible)
+        {
+            if (e.Key == Key.Escape) { HideThemes(); e.Handled=true; }
+            return;
+        }
+        if (e.Key == Key.Escape && tab=="Home" && expanded.HasValue) { SetInstrument(null); e.Handled=true; return; }
+        if (e.Key == Key.Escape && tab!="Home") { _=ShowTab("Home"); e.Handled=true; return; }
         if(Keyboard.Modifiers==ModifierKeys.Control)
         {
             if(e.Key==Key.O){e.Handled=true;Choose(this,e);}

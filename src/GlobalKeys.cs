@@ -62,7 +62,8 @@ public partial class MainWindow
             if (!registered[i]) unavailable.Add($"Alt + {binding.Label}");
         }
         if (unavailable.Count > 0)
-            Notify($"Не удалось назначить {string.Join(", ", unavailable)}. Проверь, не заняты ли эти сочетания в другой программе.");
+            Notify(eva ? $"他のアプリで使用中のキー  {string.Join(", ", unavailable)}" :
+                $"Не удалось назначить {string.Join(", ", unavailable)}. Проверь, не заняты ли эти сочетания в другой программе.");
     }
 
     nint GlobalKeyMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)

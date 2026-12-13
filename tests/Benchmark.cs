@@ -88,7 +88,7 @@ internal static class Benchmark
             string path = Path.GetFullPath("build/Проба 2.mp3");
             var file = new SongItem { FilePath = path, Link = path, Name = "Tone" };
             await window.PlayItem(file, true);
-            if (window.PlayButton.ToolTip?.ToString() != "Пауза (пробел)") throw new Exception("MP3 failed");
+            if (!window.IsRunning) throw new Exception("MP3 failed");
             await Sample("MP3");
             window.Query.Text = "Flickermood";
             window.SearchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

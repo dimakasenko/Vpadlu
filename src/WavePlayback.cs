@@ -12,7 +12,7 @@ public partial class MainWindow
         internal readonly Library Reader = reader;
         internal Library? LikesReader;
         internal HashSet<string> KnownLikes = new();
-        internal bool CheckingLikes;
+        internal bool CheckingLikes, LikesUnavailable;
         internal readonly CancellationTokenSource Stop = new();
         internal Task<bool>? Filling;
         internal bool Started, Waiting, Repeating;
@@ -75,12 +75,13 @@ public partial class MainWindow
 
     void WaveRows()
     {
+        if (tab == "Queue" && InWave && !closed) { ShowQueue(); return; }
         if (tab != "Wave" || wave == null || Connection.IsVisible || closed) return;
         SetRows(wave.Mix.Tracks, keepPosition:true);
-        PlayAllText.Text = "Заново";
-        PlayAll.ToolTip = "Начать новую волну";
+        PlayAllText.Text = Local("Заново");
+        PlayAll.ToolTip = Local("Начать новую волну");
         int index = current == null ? -1 : queue.IndexOf(current);
-        Sub.Text = $"Рекомендации SoundCloud   ·   Впереди {Math.Max(0, queue.Count-index-1)}";
+        Sub.Text = (eva ? "おすすめ   ·   残り " : "Рекомендации SoundCloud   ·   Впереди ")+Math.Max(0, queue.Count-index-1);
         if (Rows.SelectedItem != null) Rows.ScrollIntoView(Rows.SelectedItem);
     }
 
@@ -133,11 +134,17 @@ public partial class MainWindow
             if (!Taste.Recent.Any(e=>e.Rating>=0) && !session.Mix.HasRoots)
             {
                 StopWave();
+                if (session.LikesUnavailable)
+                {
+                    BlankState("Волна недоступна","Проверь подключение к SoundCloud.","Повторить",
+                        () => _=ShowTab("Wave",true));
+                    return;
+                }
                 BlankState("С чего начнём?", "Включи любимый трек через поиск или укажи профиль SoundCloud, затем нажми «Моя волна».",
                     "Найти трек", OpenCatalog);
                 return;
             }
-            EmptyText.Text = "Выбираю первый трек из рекомендаций SoundCloud";
+            EmptyText.Text = Local("Выбираю первый трек из рекомендаций SoundCloud");
             if (!await FillWave(session,filters))
             {
                 if (session != wave) return;
@@ -166,7 +173,7 @@ public partial class MainWindow
         if (cache.TryGetValue(address, out var saved)) session.Mix.AddRoots(saved);
         var page = session.LikesReader = new Library(Root,folder);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        timeout.CancelAfter(TimeSpan.FromSeconds(35));
         try
         {
             var list = await page.ReadAsync(address, "likes", false, timeout.Token);
@@ -176,7 +183,7 @@ public partial class MainWindow
             if (list.Count > 0 && saved == null) cache[address] = list;
             if (list.Count >= 10) return;
         }
-        catch (Exception) when (!token.IsCancellationRequested) { }
+        catch (Exception) when (!token.IsCancellationRequested) { session.LikesUnavailable = true; }
         page.Dispose();
         session.LikesReader = null;
     }
@@ -229,7 +236,7 @@ public partial class MainWindow
             // needs independent scroll state while the station is loading.
             var page = session.Reader;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            timeout.CancelAfter(TimeSpan.FromSeconds(32));
             try
             {
                 list = await page.ReadAsync(address, category, false, timeout.Token);
@@ -248,6 +255,10 @@ public partial class MainWindow
         var token = session.Stop.Token;
         try
         {
+            // The station shares one reader with both filters. Start its
+            // timeout only when the reader is available for that station.
+            if (filters != null) await filters;
+            token.ThrowIfCancellationRequested();
             // Pull another station before the current batch runs out. Use a
             // track's related list when a station is empty or unavailable.
             if (mix.Remaining < 19)
@@ -265,7 +276,6 @@ public partial class MainWindow
                         try
                         {
                             var songs = await session.Reader.ReadAsync(address,kind,false,timeout.Token);
-                            if (filters != null) await filters;
                             token.ThrowIfCancellationRequested();
                             mix.AddRecommendations(songs);
                         }

@@ -20,6 +20,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" /><PackageReference Include="NAudio" Version="3.3.0" />
     <Resource Include="Loop.ico" /><EmbeddedResource Include="NAudio.LICENSE.txt" />
+    <Resource Include="Fonts/*.ttf" />
+    <EmbeddedResource Include="Fonts/*-OFL.txt" />
     <EmbeddedResource Include="SoundBoost.js" LogicalName="SoundBoost.js" />
     <EmbeddedResource Include="WebView2.LICENSE.txt" />
     <EmbeddedResource Include="WebView2.NOTICE.txt" />

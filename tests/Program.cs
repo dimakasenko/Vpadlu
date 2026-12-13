@@ -49,6 +49,9 @@ static class Program
         PrepareSamples();
         var args = Environment.GetCommandLineArgs();
         if (args.Contains("--bench")) { await Benchmark.Run(); return; }
+        if (args.Contains("--look")) { await CheckAppearance(); return; }
+        if (args.Contains("--preview")) { await Preview(); return; }
+        if (args.Contains("--paging")) { await CheckPaging(); return; }
         if (args.Contains("--catalog")) { await CheckSearchAndCloudVolume(); return; }
         if (args.Contains("--wave")) { await CheckWave(); return; }
         await CheckGlobalKeys();
@@ -76,7 +79,7 @@ static class Program
         }
         var w=new MainWindow(true);w.Show();await Task.Delay(250);
         await w.ShowTab("Files");Capture(w,"files");
-        Click(w.Account);await Task.Delay(100);Capture(w,"profile");
+        w.Account.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));await Task.Delay(100);Capture(w,"profile");
         var wav=Path.GetFullPath("build/Проба 1.wav");
         var mp3=Path.GetFullPath("build/Проба 2.mp3");
         foreach(var path in new[]{wav,mp3})
@@ -111,7 +114,7 @@ static class Program
         }
         await w.PlayItem(new(){Link=wav,Name="Проба",FilePath=wav},false);
         await w.ShowTab("Files");
-        Click(w.Account);
+        w.Account.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         w.Profile.Text=Environment.GetEnvironmentVariable("VPADLU_WEEKLY_PROFILE") ?? "forss";
         Click(w.ProfileGo);
         await w.ShowTab("Weekly");
@@ -124,12 +127,12 @@ static class Program
         refreshTimer.Interval = TimeSpan.FromMilliseconds(250);
         for (int i = 0; i < 80 && ReferenceEquals(w.rows[0], firstTrack); i++) await Task.Delay(250);
         Check(w.rows[0].Name == title, "Weekly Wave refreshed by timer");
-        Check(w.current?.FilePath == wav && w.PlayButton.ToolTip?.ToString() == "Пауза (пробел)", "Playback continues");
+        Check(w.current?.FilePath == wav && w.IsRunning, "Playback continues");
         refreshTimer.Interval = TimeSpan.FromMinutes(30);
         // Change profiles from the offline tab so ProfileGo does not start
         // a second, unrelated Weekly request just as we navigate to Daily.
         await w.ShowTab("Files");
-        Click(w.Account);
+        w.Account.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         w.Profile.Text = Environment.GetEnvironmentVariable("VPADLU_DAILY_PROFILE") ?? "forss";
         Click(w.ProfileGo);
         await w.ShowTab("Daily");
@@ -170,7 +173,7 @@ static class Program
         var guest = new MainWindow(true, folder);
         guest.Show();
         await guest.ShowTab("Wave");
-        Check(guest.EmptyTitle.Text.Contains("начнём") && guest.current == null, "New listener can choose a first track");
+        Check(guest.EmptyTitle.Text.Contains("一曲") && guest.current == null, "New listener can choose a first track");
         guest.Close();
         File.WriteAllText(Path.Combine(folder, "collection.txt"), "forss");
         var w = new MainWindow(true, folder);
@@ -194,11 +197,10 @@ static class Program
             Capture(w,"wave-playing");
             await w.ShowTab("Files");
             Check(w.current == first && w.widget.Playing, "Browsing does not interrupt radio");
-            Click(w.WaveTab);
-            Click(w.WaveSearch);
-            Check(w.tab == "Search" && w.WaveSections.IsVisible && w.widget.Playing && w.current == first,
+            Click(w.SearchTab);
+            Check(w.tab == "Search" && w.SearchBar.IsVisible && w.widget.Playing && w.current == first,
                 "Open global catalog inside the wave without stopping audio");
-            Click(w.WaveRadio);
+            Click(w.WaveTab);
             Check(w.current == first && w.Rows.SelectedItem == first, "Return to the same station");
             await w.widget.Player!.ExecuteScriptAsync("notify('end')");
             for(int i=0;i<25 && w.current == first;i++) await Task.Delay(100);
@@ -224,6 +226,128 @@ static class Program
             Check(new WaveTaste(folder,"forss").Recent.Any(x=>x.Link==first.Link), "Playback history stored");
         }
         finally { w.Close(); }
+    }
+
+    static async Task Preview()
+    {
+        var w = new MainWindow(true, Path.GetFullPath("build/studioQA/preview-" + Guid.NewGuid()));
+        w.Show();
+        await Task.Delay(350);
+        Directory.CreateDirectory("build/studioQA/frames");
+        try
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            for (int i=0;i<120;i++)
+            {
+                if (i==46) Click(w.PhaseMode);
+                if (i==80) { Click(w.PhaseMode); Click(w.LevelsMode); }
+                if (i==110) Click(w.PhaseMode);
+                Capture(w,$"frames/eva-{i:D3}");
+                await Task.Delay(Math.Max(1,(int)((i+1)*1000/15-watch.ElapsedMilliseconds)));
+            }
+        }
+        finally { w.Close(); }
+    }
+
+    static async Task CheckPaging()
+    {
+        var w = new MainWindow(true, Path.GetFullPath("build/studioQA/pages-" + Guid.NewGuid()));
+        w.Show();
+        try
+        {
+            Click(w.SearchTab);
+            w.Query.Text="ambient";
+            Click(w.SearchButton);
+            for (int i=0; i<160 && w.rows.Count==0; i++) await Task.Delay(250);
+            int count=w.rows.Count;
+            Check(count>0,"Initial search page");
+            Click(w.HomeTab);
+            await Task.Delay(1600);
+            Click(w.SearchTab);
+            Check(w.rows.Count==count, "Return to cached results");
+            await w.ShowTab("Search",true,more:true);
+            Check(w.rows.Count>count && w.rows.Select(s=>s.Link).Distinct().Count()==w.rows.Count,
+                $"Scroll after releasing WebView ({count} to {w.rows.Count})");
+        }
+        finally { w.Close(); }
+    }
+
+    static async Task CheckAppearance()
+    {
+        string profile = Path.GetFullPath("build/studioQA/ui-" + Guid.NewGuid());
+        var w = new MainWindow(true, profile);
+        w.Show();
+        await Task.Delay(350);
+        Capture(w,"eva-start");
+        static IEnumerable<GlyphRun> FindGlyphs(Drawing? drawing)
+        {
+            if (drawing is GlyphRunDrawing text) yield return text.GlyphRun;
+            if (drawing is DrawingGroup group)
+                foreach (var child in group.Children)
+                    foreach (var glyph in FindGlyphs(child)) yield return glyph;
+        }
+        var faces = FindGlyphs(VisualTreeHelper.GetDrawing(w.ScopeTitle))
+            .Select(g=>g.GlyphTypeface.FontUri.ToString()).Distinct().ToList();
+        Console.WriteLine("Kanji glyphs: " + string.Join(", ",faces));
+        Check(w.tab=="Home" && w.FullScope.IsVisible && w.BigClock.IsVisible, "EVA homepage by default");
+        Check(w.Title=="面倒" && w.FindName("FxButton")==null && w.LibraryTab.ContextMenu!=null,
+            "Japanese title and no persistent effects or account buttons");
+        await Task.Delay(250);
+        Capture(w,"eva-phase");
+        Click(w.PhaseMode);
+        Click(w.LevelsMode);
+        await Task.Delay(250);
+        Capture(w,"eva-levels");
+        Click(w.PhaseMode);
+        Click(w.HistoryMode);
+        await Task.Delay(250);
+        Capture(w,"eva-history");
+        Click(w.PhaseMode);
+        Click(w.LibraryTab);
+        await Task.Delay(220);
+        Capture(w,"eva-library");
+        Click(w.ThemeButton);
+        await Task.Delay(240);
+        Capture(w,"eva-picker");
+        Click(w.ClassicTheme);
+        Check(!w.AccentLine.IsVisible && !w.LargeScope.IsVisible,"Classic hides EVA graphics");
+        await Task.Delay(150);
+        Capture(w,"classic");
+        w.Close();
+        w = new MainWindow(true, profile);
+        w.Show();
+        await Task.Delay(230);
+        Check(!w.AccentLine.IsVisible, "Theme survives restart");
+        Click(w.ThemeButton);
+        Click(w.EvaTheme);
+        Check(w.AccentLine.IsVisible, "EVA effects always active");
+        await w.AddFiles(["build/Проба 1.wav","build/Проба 2.mp3","build/Тишина.wav"]);
+        await Task.Delay(480);
+        Capture(w,"eva-files");
+        var selected = w.current;
+        Click(w.HomeTab);
+        await Task.Delay(250);
+        Capture(w,"eva-home");
+        Click(w.DockQueue);
+        Check(w.tab=="Queue" && w.rows.Count==3 && w.current==selected,"Open queue without interrupting playback");
+        w.RunGlobalCommand(2);
+        Check(w.current==w.rows[1], "Moving through the queue updates the selected track");
+        for (int i=0;i<60 && !w.IsRunning;i++) await Task.Delay(100);
+        selected = w.current;
+        Click(w.SearchTab);
+        Check(w.tab=="Search" && w.SearchBar.IsVisible && w.current==selected,"Search is separate from the wave");
+        Click(w.HomeTab);
+        Click(w.ThemeButton);
+        Click(w.ClassicTheme);
+        Check(w.current != null && w.IsRunning, "Switching themes keeps playing");
+        Click(w.ThemeButton); Click(w.EvaTheme);
+        w.Width = w.MinWidth;
+        w.Height = w.MinHeight;
+        await w.ShowTab("Home");
+        await Task.Delay(320);
+        Capture(w,"eva-small");
+        Click(w.LibraryTab); await Task.Delay(250); Capture(w,"eva-library-small");
+        w.Close();
     }
 
     static async Task CheckQuietVolume()
@@ -304,7 +428,7 @@ static class Program
                 Check(w.Message.Text.Contains("Alt +"), "Existing app owns shortcuts, show a conflict warning");
                 Console.WriteLine("Testing player commands directly while global keys are busy");
                 w.RunGlobalCommand(0);
-                Check(w.PlayButton.ToolTip?.ToString() == "Воспроизвести (пробел)", "Pause action");
+                Check(!w.IsRunning, "Pause action");
                 w.RunGlobalCommand(0);
                 w.RunGlobalCommand(3);
                 Check(w.Volume.Percent == 0.01, "Alt+3 action increases from zero to 0.01%");
@@ -325,12 +449,12 @@ static class Program
             Press(1, 0);
             Press(3, 0);
             Press(3, alt | 2);
-            Check(w.PlayButton.ToolTip?.ToString() == "Пауза (пробел)" && w.current == w.rows[1] && w.Volume.Percent == 0,
+            Check(w.IsRunning && w.current == w.rows[1] && w.Volume.Percent == 0,
                 "Ignore plain keys and Ctrl+Alt combinations");
             Press(0);
-            Check(w.PlayButton.ToolTip?.ToString() == "Воспроизвести (пробел)", "Alt+Ё pauses");
+            Check(!w.IsRunning, "Alt+Ё pauses");
             Press(0);
-            Check(w.PlayButton.ToolTip?.ToString() == "Пауза (пробел)", "Alt+Ё resumes");
+            Check(w.IsRunning, "Alt+Ё resumes");
             Press(3);
             Check(w.Volume.Percent == 0.01, "Alt+3 raises from mute to 0.01%");
             Press(4);
@@ -366,10 +490,10 @@ static class Program
         var w = new MainWindow(true, Path.GetFullPath("build/studioQA/SearchTest-" + Guid.NewGuid()));
         w.Show();
         await Task.Delay(150);
-        Check(w.SearchHint.Text == "Поиск по всему SoundCloud", "Search scope is visible");
-        Click(w.WaveTab);
+        Check(w.SearchHint.Text.Contains("全曲"), "Search scope is visible");
+        Click(w.SearchTab);
         await Task.Delay(75);
-        Check(w.tab == "Search" && w.WaveSections.IsVisible && w.current == null, "Wave opens catalog without autoplay");
+        Check(w.tab == "Search" && w.SearchBar.IsVisible && w.current == null, "Dedicated search opens without autoplay");
         Capture(w, "wave-catalog");
         w.Query.Text = "Flickermood";
         Click(w.SearchButton);
@@ -397,7 +521,7 @@ static class Program
         await CheckLikeControl(w);
         w.ConfirmLike(track!,true);
         await Task.Delay(100);
-        Check(w.NowLike.ToolTip.ToString()!.Contains("Убрать") && track!.IsLiked, "Heart updates after confirmation");
+        Check(w.NowLike.ToolTip.ToString()!.Contains("削除") && track!.IsLiked, "Heart updates after confirmation");
         Check(w.Volume.Limit == 300 && w.Volume.Percent == 300 &&
             await web.ExecuteScriptAsync("boostReady && !disabled && volume===300") == "true",
             "SoundCloud output processor active at 300%");
@@ -483,7 +607,7 @@ static class Program
             "File list survives reopening, including a temporarily missing file");
         Check(reopened.current == null, "Reopening the list does not start playback");
         await reopened.PlayItem(reopened.rows[1], true);
-        Check(reopened.Message.Text.Contains("Файл недоступен"), "Missing file shows a clear message");
+        Check(reopened.Message.Text.Contains("ファイル"), "Missing file shows a clear message");
         reopened.Rows.UpdateLayout();
         var item = (ListBoxItem)reopened.Rows.ItemContainerGenerator.ContainerFromIndex(1);
         var button = FindRowButton(item) ?? throw new Exception("Track context menu missing");

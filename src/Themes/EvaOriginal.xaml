@@ -1,0 +1,102 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="Ground" Color="#060405"/>
+    <SolidColorBrush x:Key="Text" Color="#F4E8DC"/>
+    <SolidColorBrush x:Key="Accent" Color="#F08724"/>
+    <SolidColorBrush x:Key="ButtonText" Color="#EFDCCB"/>
+    <SolidColorBrush x:Key="PlayInk" Color="#090405"/>
+    <SolidColorBrush x:Key="Line" Color="#78421E"/>
+    <SolidColorBrush x:Key="SoftLine" Color="#56341B"/>
+    <SolidColorBrush x:Key="Surface" Color="#0B0607"/>
+    <SolidColorBrush x:Key="Raised" Color="#0B0607"/>
+    <SolidColorBrush x:Key="Dock" Color="#0E0808"/>
+    <SolidColorBrush x:Key="Field" Color="#12090A"/>
+    <SolidColorBrush x:Key="Panel" Color="#170E0B"/>
+    <SolidColorBrush x:Key="Tile" Color="#2B150C"/>
+    <SolidColorBrush x:Key="Highlighted" Color="#FFA442"/>
+    <SolidColorBrush x:Key="Neutral" Color="#D7BFAA"/>
+    <SolidColorBrush x:Key="Quiet" Color="#B59F8D"/>
+    <SolidColorBrush x:Key="Faint" Color="#AB917F"/>
+    <SolidColorBrush x:Key="Selected" Color="#2A130A"/>
+    <SolidColorBrush x:Key="OnHover" Color="#1C100B"/>
+    <SolidColorBrush x:Key="Pressed" Color="#4E230B"/>
+    <SolidColorBrush x:Key="Liked" Color="#FE352D"/>
+    <SolidColorBrush x:Key="Positive" Color="#5EE39B"/>
+    <SolidColorBrush x:Key="Alert" Color="#FF4431"/>
+    <SolidColorBrush x:Key="Status" Color="#FFC6A4"/>
+    <SolidColorBrush x:Key="Notice" Color="#35100B"/>
+    <SolidColorBrush x:Key="Trough" Color="#422516"/>
+    <SolidColorBrush x:Key="NavActive" Color="#F08724"/>
+    <SolidColorBrush x:Key="NavText" Color="#080405"/>
+    <SolidColorBrush x:Key="Choice" Color="#211008"/>
+    <SolidColorBrush x:Key="OnRepeat" Color="#41200E"/>
+    <SolidColorBrush x:Key="HoverTint" Color="#22F08724"/>
+    <SolidColorBrush x:Key="Stroke" Color="#9FF08724"/>
+    <SolidColorBrush x:Key="Divider" Color="#392712"/>
+    <SolidColorBrush x:Key="SoftTint" Color="#18F08724"/>
+    <FontFamily x:Key="DisplayFace">pack://application:,,,/Vpadlu;component/Fonts/#Barlow Condensed, pack://application:,,,/Vpadlu;component/Fonts/#Shippori Mincho B1, Yu Gothic, Segoe UI</FontFamily>
+    <FontFamily x:Key="InterfaceFace">pack://application:,,,/Vpadlu;component/Fonts/#Shippori Mincho B1, Yu Gothic, Segoe UI</FontFamily>
+    <FontFamily x:Key="DataFace">pack://application:,,,/Vpadlu;component/Fonts/#Share Tech Mono, pack://application:,,,/Vpadlu;component/Fonts/#Shippori Mincho B1, Yu Gothic, Segoe UI</FontFamily>
+    <Visibility x:Key="EvaOnly">Visible</Visibility>
+    <Visibility x:Key="ClassicOnly">Collapsed</Visibility>
+    <Thickness x:Key="Outline">1</Thickness>
+    <Thickness x:Key="RowLine">0,0,0,1</Thickness>
+    <CornerRadius x:Key="PanelRadius">0</CornerRadius>
+    <CornerRadius x:Key="ButtonRadius">0</CornerRadius>
+    <CornerRadius x:Key="RowRadius">0</CornerRadius>
+    <CornerRadius x:Key="PlayRadius">0</CornerRadius>
+    <CornerRadius x:Key="SliderRadius">0</CornerRadius>
+    <sys:String x:Key="NavigationText">操作盤</sys:String>
+    <sys:String x:Key="HomeText">主画面</sys:String>
+    <sys:String x:Key="SearchText">検索</sys:String>
+    <sys:String x:Key="RadioText">自動選曲</sys:String>
+    <sys:String x:Key="LibraryText">音楽庫</sys:String>
+    <sys:String x:Key="QueueText">再生順</sys:String>
+    <sys:String x:Key="AddFileText">音源追加</sys:String>
+    <sys:String x:Key="FilesText">保存曲</sys:String>
+    <sys:String x:Key="LikesText">愛聴曲</sys:String>
+    <sys:String x:Key="SetsText">曲目集</sys:String>
+    <sys:String x:Key="WeeklyText">週間選曲</sys:String>
+    <sys:String x:Key="DailyText">本日新着</sys:String>
+    <sys:String x:Key="NowText">音楽再生</sys:String>
+    <sys:String x:Key="FindTrackText">楽曲検索</sys:String>
+    <sys:String x:Key="ClockTip">現在時刻・残り時間を切り替え</sys:String>
+    <sys:String x:Key="AccountText">利用者設定</sys:String>
+    <sys:String x:Key="EvaName">初号機</sys:String>
+    <sys:String x:Key="ClassicName">標準</sys:String>
+    <sys:String x:Key="AddLike">お気に入りに追加</sys:String>
+    <sys:String x:Key="RemoveLike">お気に入りから削除</sys:String>
+    <sys:String x:Key="CloudLikes">サウンドクラウドの曲のみ</sys:String>
+    <sys:String x:Key="Expand">再生画面を開く</sys:String>
+    <sys:String x:Key="PickTheme">外観選択</sys:String>
+    <sys:String x:Key="Theme">外観</sys:String>
+    <sys:String x:Key="SearchTip">全曲を検索（Ctrl+K）</sys:String>
+    <sys:String x:Key="SearchAll">SoundCloud 全曲検索</sys:String>
+    <sys:String x:Key="Back">前画面</sys:String>
+    <sys:String x:Key="Refresh">更新</sys:String>
+    <sys:String x:Key="Play">再生</sys:String>
+    <sys:String x:Key="Remove">一覧から削除</sys:String>
+    <sys:String x:Key="Drop">MP3・WAV をドロップ</sys:String>
+    <sys:String x:Key="Add">音源選択</sys:String>
+    <sys:String x:Key="ProfileName">利用者設定</sys:String>
+    <sys:String x:Key="ProfileHelp">ログインするか、公開プロフィールのユーザー名を入力してください。</sys:String>
+    <sys:String x:Key="LogIn">SoundCloud 認証</sys:String>
+    <sys:String x:Key="ProfileLabel">公開名・公開先</sys:String>
+    <sys:String x:Key="ProfileExample">soundcloud.com/公開名</sys:String>
+    <sys:String x:Key="Public">公開情報</sys:String>
+    <sys:String x:Key="Open">接続</sys:String>
+    <sys:String x:Key="Forget">登録情報削除</sys:String>
+    <sys:String x:Key="More">続行</sys:String>
+    <sys:String x:Key="SignIn">認証</sys:String>
+    <sys:String x:Key="Select">楽曲選択</sys:String>
+    <sys:String x:Key="Source">ファイル・サウンドクラウド</sys:String>
+    <sys:String x:Key="Previous">前曲</sys:String>
+    <sys:String x:Key="PlayTip">再生（スペース）</sys:String>
+    <sys:String x:Key="Next">次曲</sys:String>
+    <sys:String x:Key="Volume">音量</sys:String>
+    <sys:String x:Key="Time">再生位置</sys:String>
+    <sys:String x:Key="Close">閉じる</sys:String>
+    <sys:String x:Key="ThemeTitle">外観選択</sys:String>
+    <sys:String x:Key="Format">MP3・WAV</sys:String>
+</ResourceDictionary>

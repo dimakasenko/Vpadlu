@@ -80,6 +80,7 @@ public partial class MainWindow
         }
         files.Remove(item);
         queue.Remove(item);
+        if (tab == "Queue") ShowQueue();
         if (tab == "Files") SetRows(files, keepPosition: true);
         UpdateButtons();
     }
