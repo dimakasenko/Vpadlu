@@ -1,0 +1,77 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="EvaOriginal.xaml"/>
+    </ResourceDictionary.MergedDictionaries>
+    <FontFamily x:Key="InterfaceFace">pack://application:,,,/Vpadlu;component/Fonts/#Geist, pack://application:,,,/Vpadlu;component/Fonts/#Shippori Mincho B1, Yu Gothic, Segoe UI</FontFamily>
+    <FontFamily x:Key="DisplayFace">pack://application:,,,/Vpadlu;component/Fonts/#Geist, pack://application:,,,/Vpadlu;component/Fonts/#Shippori Mincho B1, Yu Gothic, Segoe UI</FontFamily>
+    <FontFamily x:Key="DataFace">pack://application:,,,/Vpadlu;component/Fonts/#Geist Mono, pack://application:,,,/Vpadlu;component/Fonts/#Shippori Mincho B1, Yu Gothic, Segoe UI</FontFamily>
+    <FontFamily x:Key="InstrumentFace">pack://application:,,,/Vpadlu;component/Fonts/#Geist Mono, Consolas</FontFamily>
+    <sys:Double x:Key="InstrumentSize">19</sys:Double>
+    <sys:Double x:Key="SourceSize">16</sys:Double>
+    <SolidColorBrush x:Key="Ground" Color="#09090B"/>
+    <SolidColorBrush x:Key="Text" Color="#FAFAFA"/>
+    <SolidColorBrush x:Key="Accent" Color="#D5B465"/>
+    <SolidColorBrush x:Key="ButtonText" Color="#FAFAFA"/>
+    <SolidColorBrush x:Key="PlayInk" Color="#09090B"/>
+    <SolidColorBrush x:Key="Line" Color="#26FFFFFF"/>
+    <SolidColorBrush x:Key="SoftLine" Color="#1AFFFFFF"/>
+    <SolidColorBrush x:Key="Surface" Color="#18181B"/>
+    <SolidColorBrush x:Key="Raised" Color="#27272A"/>
+    <SolidColorBrush x:Key="Dock" Color="#0F0F12"/>
+    <SolidColorBrush x:Key="Field" Color="#18181B"/>
+    <SolidColorBrush x:Key="Panel" Color="#18181B"/>
+    <SolidColorBrush x:Key="Tile" Color="#27272A"/>
+    <SolidColorBrush x:Key="Highlighted" Color="#E8CB8B"/>
+    <SolidColorBrush x:Key="Neutral" Color="#C4C4CC"/>
+    <SolidColorBrush x:Key="Quiet" Color="#9F9FA9"/>
+    <SolidColorBrush x:Key="Faint" Color="#9F9FA9"/>
+    <SolidColorBrush x:Key="Selected" Color="#27272A"/>
+    <SolidColorBrush x:Key="OnHover" Color="#1F1F23"/>
+    <SolidColorBrush x:Key="Pressed" Color="#372D17"/>
+    <SolidColorBrush x:Key="Liked" Color="#FF5500"/>
+    <SolidColorBrush x:Key="Positive" Color="#D5B465"/>
+    <SolidColorBrush x:Key="Alert" Color="#E0361C"/>
+    <SolidColorBrush x:Key="Status" Color="#FAFAFA"/>
+    <SolidColorBrush x:Key="Notice" Color="#27272A"/>
+    <SolidColorBrush x:Key="Trough" Color="#27272A"/>
+    <SolidColorBrush x:Key="NavActive" Color="#27272A"/>
+    <SolidColorBrush x:Key="NavText" Color="#FAFAFA"/>
+    <SolidColorBrush x:Key="Choice" Color="#18181B"/>
+    <SolidColorBrush x:Key="OnRepeat" Color="#372D17"/>
+    <SolidColorBrush x:Key="HoverTint" Color="#1AFFFFFF"/>
+    <SolidColorBrush x:Key="Stroke" Color="#26FFFFFF"/>
+    <SolidColorBrush x:Key="Divider" Color="#1AFFFFFF"/>
+    <SolidColorBrush x:Key="SoftTint" Color="#15FFFFFF"/>
+    <SolidColorBrush x:Key="LogoInk" Color="#E0361C"/>
+    <SolidColorBrush x:Key="ClockWell" Color="#18181B"/>
+    <SolidColorBrush x:Key="ClockEdge" Color="#27272A"/>
+    <SolidColorBrush x:Key="ClockPanel" Color="#18181B"/>
+    <SolidColorBrush x:Key="ClockFrame" Color="#E0361C"/>
+    <SolidColorBrush x:Key="ClockText" Color="#E8441F"/>
+    <SolidColorBrush x:Key="ClockDigits" Color="#FF623C"/>
+    <SolidColorBrush x:Key="ClockDim" Color="#27272A"/>
+    <SolidColorBrush x:Key="LevelInk" Color="#5A69C4"/>
+    <SolidColorBrush x:Key="SourceInk" Color="#FAFAFA"/>
+    <SolidColorBrush x:Key="SourceFill" Color="#27272A"/>
+    <SolidColorBrush x:Key="SourceEdge" Color="#26FFFFFF"/>
+    <SolidColorBrush x:Key="SourceActive" Color="#D5B465"/>
+    <SolidColorBrush x:Key="SourceActiveInk" Color="#09090B"/>
+    <SolidColorBrush x:Key="SourcePress" Color="#8A733F"/>
+    <SolidColorBrush x:Key="RouteEdge" Color="#71717B"/>
+    <SolidColorBrush x:Key="RouteDark" Color="#27272A"/>
+    <SolidColorBrush x:Key="Packet" Color="#D5B465"/>
+    <SolidColorBrush x:Key="HubBase" Color="#09090B"/>
+    <SolidColorBrush x:Key="HubText" Color="#FAFAFA"/>
+    <SolidColorBrush x:Key="SeriesMid" Color="#9F9FA9"/>
+    <SolidColorBrush x:Key="SeriesEnd" Color="#5A69C4"/>
+    <SolidColorBrush x:Key="AccentRule" Color="#1AFFFFFF"/>
+    <SolidColorBrush x:Key="BlueLit" Color="#8F9BDC"/>
+    <SolidColorBrush x:Key="AlarmFill" Color="#7E1F10"/>
+    <SolidColorBrush x:Key="IdleCell" Color="#27272A"/>
+    <LinearGradientBrush x:Key="ClockBeam" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="#B3E0361C" Offset="0"/>
+        <GradientStop Color="#00E0361C" Offset="1"/>
+    </LinearGradientBrush>
+</ResourceDictionary>

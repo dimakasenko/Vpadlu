@@ -22,7 +22,7 @@ static class Program
     static void Capture(MainWindow w,string file)
     {
         w.UpdateLayout();
-        var root=w.Root;
+        var root=w.WindowFrame;
         var bmp=new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);
         bmp.Render(root);
         var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
@@ -49,7 +49,21 @@ static class Program
         PrepareSamples();
         var args = Environment.GetCommandLineArgs();
         if (args.Contains("--bench")) { await Benchmark.Run(); return; }
+        if (args.Contains("--resources")) { await CheckResources(); return; }
+        if (args.Contains("--media")) { await CheckMedia(); return; }
+        if (args.Contains("--preload")) { await CheckPreload(); return; }
+        if (args.Contains("--signal")) { await CheckSignal(); return; }
+        if (args.Contains("--likessearch")) { await TestLikesSearch();return; }
+        if (args.Contains("--karaoke")) { await CheckKaraoke(); return; }
+        if (args.Contains("--autolyrics")) { await CheckCloudAutoLyrics(); return; }
+        if (args.Contains("--lyriccloud")) { await TestLyricNetwork(); return; }
+        if (args.Contains("--eq")) { await CheckEqualizer(); return; }
+        if (args.Contains("--eqcloud")) { await CheckCloudEqualizer(); return; }
+        if (args.Contains("--themes")) { await CheckThemes(); return; }
+        if (args.Contains("--tempo")) { await CheckTempo(); return; }
+        if (args.Contains("--weather")) { await CheckWeather(); return; }
         if (args.Contains("--look")) { await CheckAppearance(); return; }
+        if (args.Contains("--motion")) { await CheckWaveMotion(); return; }
         if (args.Contains("--preview")) { await Preview(); return; }
         if (args.Contains("--paging")) { await CheckPaging(); return; }
         if (args.Contains("--catalog")) { await CheckSearchAndCloudVolume(); return; }
@@ -152,6 +166,70 @@ static class Program
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(nint hwnd, int id);
     [DllImport("user32.dll")] static extern bool EnableWindow(nint hwnd, bool enabled);
 
+    static async Task CheckResources()
+    {
+        var cache=new RecentCache<string>(3) { ["a"]="a", ["b"]="b", ["c"]="c" };
+        cache.TryGetValue("a",out _);
+        cache.Trim(1);
+        Check(cache.Values.Single()=="a","Trim keeps the most recently viewed cover");
+        var track=new SongItem {Name="Первая песня", Artist="Тест"};
+        Check(MainWindow.FindLikedTracks([track],"первая").Length==1,"Build likes index");
+        track.Name="Вторая песня";
+        Check(MainWindow.FindLikedTracks([track],"вторая").Length==1 &&
+              MainWindow.FindLikedTracks([track],"первая").Length==0,"Search index follows changed metadata");
+
+        string folder=Path.GetFullPath("build/studioQA/resources-"+Guid.NewGuid());
+        Directory.CreateDirectory(folder);
+        const int frames=48000*48;
+        var file=Path.Combine(folder,"stream.wav");
+        var samples=new float[4096];
+        for (int i=0;i<samples.Length;i++) samples[i]=(i%128-64)/128f;
+        using (var wav=new WaveFileWriter(file,WaveFormat.CreateIeeeFloatWaveFormat(48000,2)))
+            for(int i=0;i<frames*2;i+=samples.Length) wav.WriteSamples(samples,0,Math.Min(samples.Length,frames*2-i));
+        using (var warm=new LoopSource("build/Проба 1.wav")) warm.Read(new float[1024]);
+        var buffer=new float[1010];
+        long start=GC.GetAllocatedBytesForCurrentThread();
+        using (var stream=new LoopSource(file) { Gain=.5f, Repeat=true })
+        {
+            long bytes=GC.GetAllocatedBytesForCurrentThread()-start;
+            Console.WriteLine($"48 s stereo WAV: {frames*8/1048576d:F2} MiB PCM, open allocated {bytes/1024d:F1} KiB");
+            Check(bytes<1024*1024,"No whole-track PCM allocation");
+            stream.Seek(.5);
+            Check(stream.Read(buffer)==buffer.Length && buffer.Select((v,i)=>v==samples[i]*.5f).All(v=>v),
+                "Streaming seek and gain including partial vector");
+            stream.Seek(1);
+            Check(stream.Read(buffer)==buffer.Length && buffer[2]==samples[0]*.5f,"Gapless wrap within the output buffer");
+            stream.Repeat=false;
+            stream.Seek(1);
+            Check(stream.Read(buffer)==2 && stream.Read(buffer)==0,"Non-repeating stream ends on a channel boundary");
+        }
+        File.Delete(file);
+        File.WriteAllLines(Path.Combine(folder,"appearance.txt"),["Mono","#F00012"]);
+        var w=new MainWindow(true,folder);
+        try
+        {
+            w.Show();
+            Check(w.EqBands.Children.Count==0 && w.SpeedChoices.Children.Count==0,"Editors load only when opened");
+            await w.AddFiles(["build/Проба 1.wav","build/Проба 1.wav"]);
+            Check(w.rows.Count==1,"Batch import keeps unique paths");
+            await w.ShowTab("Home");
+            await Task.Delay(650);
+            Check(w.Sampling && w.Spectrum.Energy>0,"Live local spectrum");
+            w.SetCovered(true);
+            await Task.Delay(400);
+            Check(!w.Sampling && w.IsRunning && !w.GrainOffset.HasAnimatedProperties &&
+                  !w.PulseTop.RenderTransform.HasAnimatedProperties,"Covered window suspends analysis and FX only");
+            w.SetCovered(false);
+            await Task.Delay(550);
+            Check(w.Sampling && w.Spectrum.Energy>0 && w.GrainOffset.HasAnimatedProperties,"Effects and spectrum resume on reveal");
+            var pending=w.PlayItem(w.current!,false);
+            Click(w.PlayButton);
+            await pending;
+            Check(!w.IsRunning,"A cancelled decode cannot restart playback");
+        }
+        finally { w.Close(); }
+    }
+
     static async Task CheckWave()
     {
         string folder = Path.GetFullPath("build/studioQA/wave-" + Guid.NewGuid());
@@ -181,10 +259,12 @@ static class Program
         await Task.Delay(150);
         try
         {
-            var start = w.ShowTab("Wave");
+            Click(w.RandomSource);
             await Task.Delay(400);
             Capture(w,"wave-finding");
-            await start;
+            for(int i=0;i<425 && (w.current==null || w.tab!="Home");i++) await Task.Delay(200);
+            Check(w.current!=null && w.tab=="Home","MY WAVE starts a recommendation and returns to the dashboard");
+            await w.ShowTab("Wave");
             Console.WriteLine($"Wave {w.rows.Count} rows | {w.EmptyTitle.Text} {w.EmptyText.Text} {w.Message.Text}");
             Check(w.rows.Count >= 3 && w.current != null, "One click starts a station using a real public profile");
             var excluded = w.cache.Values.SelectMany(x=>x).Select(t=>t.Link).ToHashSet();
@@ -272,6 +352,850 @@ static class Program
         finally { w.Close(); }
     }
 
+    static void ChooseSpeed(MainWindow w,double speed)
+    {
+        Click(w.SpeedButton);
+        Click(w.SpeedChoices.Children.Cast<Button>().Single(b=>(double)b.Tag==speed));
+        Check(w.Speed==speed && !w.SpeedPicker.IsVisible,$"Selected {speed}x");
+    }
+
+    static void CheckHeader(MainWindow w)
+    {
+        w.UpdateLayout();
+        var hwnd=new WindowInteropHelper(w).Handle;
+        nint Hit(FrameworkElement element)
+        {
+            var screen=element.PointToScreen(new Point(element.ActualWidth/2,element.ActualHeight/2));
+            int location=((int)screen.X & 0xffff) | ((int)screen.Y << 16);
+            return SendMessage(hwnd,0x0084,0,location); // WM_NCHITTEST
+        }
+        Check(w.Caption.ActualWidth>=60 && Hit(w.Caption)==2,"Free space in the header remains draggable");
+        Check(w.HeaderTabs.TranslatePoint(new Point(),w.TitleBar).X<120 &&
+              w.HeaderTabs.Children.Cast<Button>().All(button=>button.Content is string { Length:>0 }),
+              "Left aligned text tabs at "+w.Width);
+        Check(w.AddFileButton.Content is "追加" && w.ThemeButton.Content is "外観" &&
+              w.AddFileButton.Foreground==w.ThemeButton.Foreground &&
+              w.AddFileButton.Template==w.ThemeButton.Template,"Matching plain text actions on the right");
+        Button[] tools=[w.LyricsButton,w.EqButton,w.AddFileButton,w.ThemeButton];
+        var centers=tools.Select(b=>b.TranslatePoint(new Point(b.ActualWidth/2,0),w.TitleBar).X).ToArray();
+        var steps=centers.Zip(centers.Skip(1),(a,b)=>b-a).ToArray();
+        Check(steps.Min()>=40 && steps.Max()-steps.Min()<=1,"Even header spacing at "+w.Width+": "+string.Join(" / ",steps));
+        Button[] controls=[w.HomeTab,w.SearchTab,w.WaveTab,w.LibraryTab,w.QueueTab,..tools,w.MaxButton];
+        double end=0;
+        foreach (var button in controls)
+        {
+            var point=button.TranslatePoint(new Point(),w.TitleBar);
+            Check(button.IsVisible && point.X>=end && point.X+button.ActualWidth<=w.TitleBar.ActualWidth &&
+                point.Y>=0 && point.Y+button.ActualHeight<=w.TitleBar.ActualHeight && Hit(button)==1,
+                $"{button.Name} fits and accepts clicks in the title bar at {w.Width}");
+            end=point.X+button.ActualWidth;
+        }
+        Check(w.HomePanel.TranslatePoint(new Point(),w.Root).X==w.HomePanel.Margin.Left,"No sidebar gap");
+        var speedRight=w.SpeedButton.TranslatePoint(new Point(w.SpeedButton.ActualWidth,0),w.Root).X;
+        Check(Math.Abs(w.Root.ActualWidth-speedRight-10)<2 && w.ProgressValue.FontSize==17,
+            "Speed stays at the right edge and progress uses compact digits");
+        double Left(FrameworkElement element)=>element.TranslatePoint(new Point(),w.Root).X;
+        var queueIcon=((StackPanel)w.DockQueue.Content).Children[0];
+        Check(Math.Abs(Left((FrameworkElement)queueIcon)-Left(w.Elapsed))<=1 &&
+            w.DockQueue.BorderThickness==new Thickness(0),"Borderless queue aligns with elapsed time");
+        var repeat=(FrameworkElement)w.RepeatButton.Content;
+        double before=Left(w.SpeakerIcon)-Left(repeat)-repeat.ActualWidth;
+        double after=Left(w.EvaSpeed)-Left(w.Percent)-w.Percent.ActualWidth;
+        Check(Math.Abs(before-after)<=3 && before>0,$"Volume gaps at {w.Width}: {before} / {after}");
+    }
+
+    static Button Preset(MainWindow w,string name)=>w.EqPresets.Children.Cast<Button>().Single(b=>(string)b.Content==name);
+    static Slider Band(MainWindow w,int index)=>((Grid)w.EqBands.Children[index]).Children.OfType<Slider>().Single();
+
+    static async Task TestLikesSearch()
+    {
+        var w=new MainWindow(true,Path.GetFullPath("build/studioQA/liked-"+Guid.NewGuid()));
+        try
+        {
+            w.Show();
+            await Task.Delay(250);
+            var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+            var songs=new List<SongItem>
+            {
+                new(){Name="Далёкий свет",Artist="Группа",Link="https://soundcloud.com/demo/test-one"},
+                new(){Name="Тёплый вечер",Artist="Исполнитель",Link="https://soundcloud.com/demo/test-two"},
+                new(){Name="𝘄𝗮𝗿𝗺 evening",Artist="Группа",Link="https://soundcloud.com/demo/test-three"}
+            };
+            w.Query.Text="Старый запрос";
+            w.tab="Likes";
+            typeof(MainWindow).GetMethod("SetNav",flags)!.Invoke(w,null);
+            w.TitleText.Text="愛聴曲";
+            void Populate(List<SongItem> items,bool more)
+            {
+                typeof(MainWindow).GetMethod("SetRows",flags)!.Invoke(w,[items,more,false]);
+                w.More.Visibility=Visibility.Collapsed;
+            }
+            Populate(songs,false);
+            w.LikesQuery.Text="групп свет";
+            Check(w.LikesSearchBar.IsVisible && w.VisibleTracks.Single()==songs[0] && w.rows.Count==3,"Filter likes by title and artist without losing the source");
+            w.LikesQuery.Text="ТЕПЛЫЙ";
+            Check(w.VisibleTracks.Single()==songs[1],"Cyrillic case and ё");
+            w.LikesQuery.Text="warm";
+            Check(w.VisibleTracks.Single()==songs[2],"Decorative letters");
+            w.LikesQuery.Text="север";
+            Check(!w.VisibleTracks.Any() && w.Blank.IsVisible,"No matches state");
+            var older=new SongItem{Name="Северный ветер",Artist="Тест",Link="https://soundcloud.com/demo/test-four"};
+            Populate([..songs,older],true);
+            Check(w.VisibleTracks.Single()==older && w.rows.Count==4,"Older page respects the filter");
+            w.LikesQuery.Text="Группа";
+            await Task.Delay(280);
+            Capture(w,"likes-filter");
+            w.Width=w.MinWidth;w.Height=w.MinHeight;
+            await Task.Delay(250);
+            Check(w.LikesSearchBar.ActualWidth>=200 && w.TitleText.ActualWidth>=50,"Likes search fits narrow window");
+            Capture(w,"likes-filter-small");
+            w.ConfirmLike(songs[0],false);
+            Check(w.VisibleTracks.Single()==songs[2] && w.rows.Count==3,"Unlike preserves filter");
+            Click(w.ClearLikesQuery);
+            Check(w.VisibleTracks.Count()==3 && w.Query.Text=="Старый запрос","Clear restores only likes and preserves global search");
+            await w.ShowTab("Files");
+            Check(!w.LikesSearchBar.IsVisible,"Likes field hidden outside likes");
+        }
+        finally {w.Close();}
+    }
+
+    static async Task CheckCloudAutoLyrics()
+    {
+        string folder=Path.GetFullPath("build/studioQA/autolyrics-"+Guid.NewGuid());
+        var w=new MainWindow(true,folder);
+        try
+        {
+            w.Show();
+            w.Volume.Percent=.01;
+            Click(w.SearchTab);
+            w.Query.Text="умрувмае кара";
+            Click(w.SearchButton);
+            for(int i=0;i<190 && w.rows.Count==0;i++) await Task.Delay(250);
+            var matches=w.rows.Where(t=>!t.IsPlaylist && t.Name.Contains("кара",StringComparison.OrdinalIgnoreCase)).ToList();
+            Check(matches.Count>0,"Public Russian SoundCloud search returned a matching track");
+            var song=matches.FirstOrDefault(t=>(t.Name+" "+t.Artist).Contains("умрувмае",StringComparison.OrdinalIgnoreCase))??matches[0];
+            Console.WriteLine($"Public test track: {song.Artist} / {song.Name}");
+            await w.PlayItem(song,true);
+            Click(w.LyricsButton);
+            for (int i=0;i<200 && (!w.widget.Playing || w.LyricRows.Children.Count==0);i++) await Task.Delay(250);
+
+            Check(w.widget.Playing && w.widget.Player!.IsMuted && song.FilePath==null,"SoundCloud playback without a local recording");
+            Check(w.LyricRows.Children.OfType<TextBlock>().Any(x=>x.Text.Any(c=>c is >= 'а' and <= 'я')),"Automatic Russian lyrics without choosing a file or typing a query");
+            var first=(LyricLine)((TextBlock)w.LyricRows.Children[0]).Tag;
+            double target=first.At/1000d+.1;
+            w.widget.Seek(target);
+            // Seek updates Position optimistically. Wait for playback to advance past it.
+            for (int i=0;i<130 && (w.widget.Position<target+.25 || w.ActiveLyricLine<0);i++) await Task.Delay(100);
+            Check(w.widget.Position>=target+.25 && w.ActiveLyricLine>=0,"Cloud line highlight follows playback");
+            Click(w.LyricsButton);
+            Click(w.LyricsButton);
+            Check(w.LyricRows.Children.OfType<TextBlock>().First().Tag is LyricLine reopened && reopened==first,"Cloud lyrics reused immediately from memory");
+            Check(!Directory.Exists(Path.Combine(folder,"Lyrics")),"No lyrics written to disk");
+        }
+        finally { w.Close(); }
+    }
+
+    static async Task TestLyricNetwork()
+    {
+        var hits=await LyricsCatalog.Search("умрувмае","кара",121,default);
+        Check(hits.Count>0 && hits[0].Lyrics.Timed && hits[0].Lyrics.Plain.Any(c=>c>='а' && c<='я'),"Russian synced lyrics retrieved from LRCLIB");
+        var words=await LyricsCatalog.Search("Billie Eilish","Birds of a Feather",212,default);
+        Check(words.Any(x=>x.Lyrics.WordTimed),"Real word timestamps parsed from Lyricsfile");
+    }
+
+    static async Task CheckKaraoke()
+    {
+        const string example="[00:00.00]По стеклу бегут огни\n[00:00.35]Тихий город дышит в такт\n[00:00.60]<00:00.60>Я <00:00.70>слышу <00:00.90>музыку <00:01.20>внутри\n[00:01.30]Мы сквозь ночь летим домой\n[00:01.45]За окном уже рассвет";
+        var parsed=SongLyrics.Parse(example,"TEST");
+        Check(parsed is {WordTimed:true} && parsed.Index(700)==2 && parsed.Lines[2].Words[1].At==700,"Cyrillic enhanced LRC");
+        Check(SongLyrics.Parse("[00:05.00][00:13.33]Снова","TEST")?.Lines[1].At==13330,"Repeated LRC line");
+        var estimate=SongLyrics.Parse("[00:05]Бегут огни\n[00:07]Город спит","TEST")!;
+        var upload=new SongItem {Artist="@умрувмае",Name="кара (prod. Test) [НА ВСЕХ ПЛОЩАДКАХ]"};
+        Check(LyricsCatalog.Query(upload)==("умрувмае","кара"),"Clean Russian announcement and credit");
+        Check(LyricsCatalog.Query(upload,"𝘄𝗮𝗿𝗺 evening (slowed)","Музыкант")==("Музыкант","warm evening (slowed)"),"Use widget metadata and preserve version");
+        var match=new LyricsCatalog.Candidate("умрувмае","кара",121,estimate);
+        Check(LyricsCatalog.Pick([match],"умрувмае","кара",121.28)==match &&
+              LyricsCatalog.Pick([match],"умрувмае","кара",138)==null &&
+              LyricsCatalog.Pick([match],"канал","кара",121)==null,"Guard title, artist and duration");
+        var repost=match with {Title="Огни города"};
+        Check(LyricsCatalog.Pick([repost],"канал",repost.Title,121)==repost &&
+              LyricsCatalog.Pick([repost,repost with {Artist="Другой"}],"канал",repost.Title,121)==null,"Avoid ambiguous reuploads");
+        var folder=Path.GetFullPath("build/studioQA/karaoke-"+Guid.NewGuid());
+        var w=new MainWindow(true,folder);
+        Directory.CreateDirectory(folder);
+        string file=Path.Combine(folder,"Сквозь ночь.wav");
+        File.Copy("build/Проба 1.wav",file);
+        string lrc=Path.ChangeExtension(file,".lrc");
+        await File.WriteAllTextAsync(lrc,example);
+        var song=new SongItem{Name="Сквозь ночь",Artist="音楽",Link=file,FilePath=file};
+        try
+        {
+            w.Show();
+            await Task.Delay(350);
+            CheckHeader(w);
+            Check(w.Volume.ActualWidth<210 && w.EqButton.Content is "音質","Short volume slider and Japanese sound button");
+            Click(w.ThemeButton);Click(w.MonoTheme);
+            w.MonoHex.Text="#F00012";
+            w.GlowSlider.Value=0;
+            Check(w.PlayButton.Effect==null && !w.BigClock.HasBloom && w.Film.IsVisible,"No glow at 0, grain is independent");
+            w.GlowSlider.Value=76;
+            w.GrainSlider.Value=65;
+            await Task.Delay(250);
+            Capture(w,"karaoke-fx");
+            Click(w.MonoApply);
+            await w.PlayItem(song,true);
+            Click(w.PlayButton);
+            await Task.Delay(200);
+            Click(w.LyricsButton);
+            for(int i=0;i<80 && w.LyricRows.Children.Count==0;i++) await Task.Delay(50);
+            Check(w.LyricRows.Children.Count==5,"Local LRC loaded automatically");
+            File.Delete(lrc);
+            w.CommitSeek(w.SeekBar.ActualWidth*.64);
+            await Task.Delay(430);
+            Console.WriteLine($"Active: {w.ActiveLyricLine}");
+            var active=(TextBlock)w.LyricRows.Children[2];
+            Check(w.ActiveLyricLine==2 && active.Opacity==1 && active.Inlines.Count==1 && active.TextDecorations.Count==0 &&
+                w.FindName("LyricStatus")==null && w.FindName("AiLyrics")==null,"Only full line highlighted even with word timestamps");
+            Capture(w,"karaoke-mono");
+            Click(w.LyricsButton);
+            Click(w.LyricsButton);
+            await Task.Delay(350);
+            Check(w.ActiveLyricLine==2 && w.LyricRows.Children.Count==5,"Reopen lyrics from memory after deleting the LRC");
+            Check(!Directory.Exists(Path.Combine(folder,"Lyrics")),"No persistent lyric cache");
+            w.Width=w.MinWidth;w.Height=w.MinHeight;
+            await Task.Delay(240);
+            CheckHeader(w);
+            Capture(w,"karaoke-small");
+            Click(w.ThemeButton);
+            await Task.Delay(260);
+            Check(w.GlowSlider.TranslatePoint(new Point(0,w.GlowSlider.ActualHeight),w.Root).Y<w.Root.ActualHeight,"Glow fits in compact window");
+            Capture(w,"karaoke-fx-small");
+            Click(w.ThemeButton);
+            Click(w.EqButton);
+            Check(!w.LyricPage.IsVisible && w.EqOverlay.IsVisible,"Lyrics and EQ do not overlap");
+        }
+        finally {w.Close();}
+        await File.WriteAllTextAsync(lrc,example);
+        w=new MainWindow(true,folder);
+        try
+        {
+            w.Show();
+            Check(w.GlowSlider.Value==76 && w.GrainSlider.Value==65 && w.BigClock.HasBloom,"Glow and grain survive restart");
+            Click(w.ThemeButton);Click(w.ModernTheme);
+            Check(w.GlowSlider.Value==50 && w.GrainSlider.Value==50,"Independent default settings");
+            await w.PlayItem(song,true); Click(w.PlayButton); Click(w.LyricsButton);
+            w.CommitSeek(w.SeekBar.ActualWidth*.64);
+            await Task.Delay(360);
+            Capture(w,"karaoke-modern");
+            Check(w.ActiveLyricLine==2,"Line highlighting in EVA Modern");
+            Click(w.LyricsButton);
+            Click(w.ThemeButton);
+            w.GlowSlider.Value=0;
+            Click(w.ThemeButton);
+            Click(w.RepeatButton);
+            Check(w.RepeatButton.Effect==null && w.PlayButton.Effect==null,"Glow stays off after interactions");
+            Click(w.ThemeButton);Click(w.MonoTheme);Click(w.MonoApply);
+            await Task.Delay(260);
+            Capture(w,"new-home");
+        }
+        finally {w.Close();}
+    }
+
+    static async Task CheckEqualizer()
+    {
+        string folder=Path.GetFullPath("build/studioQA/eq-"+Guid.NewGuid());
+        var w=new MainWindow(true,folder);
+        try
+        {
+            w.Show();
+            await Task.Delay(260);
+            Click(w.ThemeButton);Click(w.EvaTheme);
+            Click(w.EqButton);
+            Click(Preset(w,"ROCK"));
+            await Task.Delay(280);
+            Check(w.EqOverlay.IsVisible && w.EqBands.Children.Count==10 && Band(w,1).Value==4,"10 SoundCloud bands and factory curve");
+            Check(Band(w,1).ActualHeight>100 && Band(w,1).Template.FindName("PART_Track",Band(w,1)) is System.Windows.Controls.Primitives.Track {Orientation:Orientation.Vertical,Thumb.ActualHeight:14},"Vertical fader track and thumb");
+            Capture(w,"eq-eva");
+            Click(w.ThemeButton);Click(w.ModernTheme);
+            Click(w.EqButton);Click(Preset(w,"ELECTRONIC"));
+            await Task.Delay(260);
+            Capture(w,"eq-modern");
+            Click(w.ThemeButton);Click(w.MonoTheme);
+            w.MonoHex.Text="#ED0022"; Click(w.MonoApply);
+            Click(w.EqButton);
+            Click(Preset(w,"BASS BOOST"));
+            Band(w,3).Value=-2.5;
+            Click(Preset(w,"FLAT"));
+            Check(Band(w,3).Value==0,"Flat preset");
+            Click(Preset(w,"CUSTOM"));
+            Check(Band(w,3).Value==-2.5 && Band(w,1).Value==5.5,"Custom curve survives preset changes");
+            await Task.Delay(260);
+            Capture(w,"eq-mono");
+            w.Width=w.MinWidth; w.Height=w.MinHeight;
+            await Task.Delay(250);
+            CheckHeader(w);
+            Check(Band(w,1).ActualHeight>100 && w.EqPanel.ActualWidth<=w.Root.ActualWidth,"Compact EQ layout");
+            Capture(w,"eq-small");
+            Click(w.EqPower);
+            Check(w.EqStatus.Text=="BYPASS","Bypass toggle");
+            Click(w.EqClose);
+            Check(!w.EqOverlay.IsVisible,"Panel closes");
+        }
+        finally { w.Close(); }
+        w=new MainWindow(true,folder);
+        try
+        {
+            w.Show();Click(w.EqButton);
+            Check(w.EqStatus.Text=="BYPASS" && Band(w,3).Value==-2.5,"Saved bypass and custom gain");
+            Click(w.EqPower);Click(w.EqReset);
+            Check(w.EqStatus.Text=="FLAT" && Band(w,3).Value==0,"Gain reset");
+            Click(Preset(w,"BASS BOOST"));
+            Check(Band(w,3).Value==2,"Factory preset unmodified");
+            Click(w.SearchTab);
+            Check(!w.EqOverlay.IsVisible,"Tabs dismiss EQ");
+        }
+        finally { w.Close(); }
+    }
+
+    static async Task CheckCloudEqualizer()
+    {
+        var w=new MainWindow(true,Path.GetFullPath("build/studioQA/cloud-eq-"+Guid.NewGuid()));
+        try
+        {
+            w.Show();
+            w.Volume.Percent=.01;
+            var track=new SongItem{Link="https://soundcloud.com/forss/flickermood",Name="Flickermood",Artist="Forss"};
+            Click(w.ThemeButton);Click(w.ModernTheme);
+            Click(w.EqButton);Click(Preset(w,"ROCK"));
+            await w.PlayItem(track,true);
+            for (int i=0;i<150 && w.widget.Position<2;i++) await Task.Delay(250);
+            Check(w.widget.Playing && w.widget.Player!.IsMuted,"Muted public SoundCloud playback");
+            Check(w.widget.EqActive && w.EqStatus.Text=="LIVE" && w.Spectrum.Energy>0,"EQ applied on startup at 0.01%");
+            Capture(w,"eq-live");
+            w.Volume.Percent=75;
+            Click(w.EqPower);
+            Check(!w.widget.EqActive && w.EqStatus.Text=="BYPASS","Live bypass");
+            async Task<double[]> Sample()
+            {
+                w.widget.Seek(12);
+                for (int i=0;i<50 && (w.widget.Position<12.5 || w.widget.Position>13.5);i++) await Task.Delay(100);
+                var frames=new List<float[]>();
+                void Record(float[] frame)=>frames.Add((float[])frame.Clone());
+                w.widget.MeterFrame+=Record;
+                await Task.Delay(2300);
+                w.widget.MeterFrame-=Record;
+                Check(frames.Count>=10 && w.widget.Position>=14 && w.widget.Position<17,"Spectrum sampled at the same track position");
+                return Enumerable.Range(0,MusicSpectrum.Count).Select(i=>frames.Average(f=>(double)f[i])).ToArray();
+            }
+            var clean=await Sample();
+            Click(Preset(w,"FLAT"));
+            Band(w,5).Value=-12;
+            w.EqPreamp.Children.OfType<Grid>().SelectMany(g=>g.Children.OfType<Slider>()).Single().Value=-6;
+            Click(w.EqPower);
+            await Task.Delay(400);
+            var filtered=await Sample();
+            double mid=filtered[9]-clean[9],low=filtered[2]-clean[2];
+            Console.WriteLine($"1 kHz band difference {mid:F2} dB, low band difference {low:F2} dB");
+            Check(w.widget.EqActive && mid<low-4 && low is <-2 and >-10,"Real frequency cut and preamp");
+            Click(Preset(w,"ELECTRONIC"));
+            w.Volume.Percent=300;ChooseSpeed(w,1.75);
+            await Task.Delay(1100);
+            Check(w.widget.Playing && w.widget.EqActive && w.widget.ActualSpeed==1.75 && w.Volume.Percent==300,"300% and 1.75x with EQ");
+            Click(w.PlayButton);await Task.Delay(600);
+            Check(!w.widget.Playing && !w.Sampling,"Pause with EQ");
+            Click(w.PlayButton);await Task.Delay(1200);
+            Check(w.widget.Playing && w.widget.EqActive,"Resume with EQ");
+            w.WindowState=WindowState.Minimized;
+            await Task.Delay(500);
+            Check(!w.Sampling && w.widget.Playing && w.widget.EqActive,"Minimized EQ remains active without analysis");
+            w.WindowState=WindowState.Normal;
+            Click(w.EqClose);
+            await Task.Delay(500);
+            Check(w.widget.Playing && w.widget.EqActive,"Closing panel leaves playback processed");
+            w.Volume.Percent=0;
+            ChooseSpeed(w,1);
+            foreach (string sample in new[]{"Проба 1.wav","Проба 2.mp3"})
+            {
+                string path=Path.GetFullPath("build/"+sample);
+                await w.PlayItem(new SongItem {Name=sample, FilePath=path, Link=path},true);
+                Click(w.EqButton);
+                await Task.Delay(250);
+                Check(w.EqStatus.Text=="LOCAL  /  BYPASS" && !w.widget.EqActive && !w.widget.Loaded &&
+                    w.current?.FilePath==path,"Local bypass "+Path.GetExtension(sample));
+                Click(w.EqClose);
+            }
+            w.Volume.Percent=55;
+            await w.PlayItem(track,true);
+            for (int i=0;i<150 && w.widget.Position<1;i++) await Task.Delay(250);
+            Check(w.widget.EqActive && w.widget.Playing,"EQ restored after changing sources with panel closed");
+            Click(w.EqButton);
+            await w.widget.Player!.ExecuteScriptAsync("notify('noEq',eqRevision)");
+            await Task.Delay(250);
+            Check(w.widget.Playing && w.EqStatus.Text=="EQ UNAVAILABLE","Unconfirmed processing indicated while audio continues");
+            Click(Preset(w,"FLAT"));
+            await Task.Delay(150);
+            Check(w.widget.Playing && w.EqStatus.Text=="FLAT" && !w.widget.EqActive,"Return to flat during playback");
+        }
+        finally { w.Close(); }
+    }
+
+    static async Task CheckThemes()
+    {
+        string folder=Path.GetFullPath("build/studioQA/themes-"+Guid.NewGuid());
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder,"appearance.txt"),"Classic");
+        var w=new MainWindow(true,folder);
+        Color Accent()=>((SolidColorBrush)w.FindResource("Accent")).Color;
+        // Compare an actual corner of the translucent layer, isolated from the
+        // moving clock and scopes. A shifted texture must still cover this area.
+        int[] FilmPixels()
+        {
+            const int size=64;
+            var target=new RenderTargetBitmap(size,size,96,96,PixelFormats.Pbgra32);
+            target.Render(w.FilmLayer);
+            var pixels=new int[size*size];
+            target.CopyPixels(pixels,size*4,0);
+            return pixels;
+        }
+        async Task MovingGrain(string state)
+        {
+            var sample=FilmPixels();
+            await Task.Delay(180);
+            var next=FilmPixels();
+            int changed=sample.Zip(next,(a,b)=>a!=b).Count(x=>x);
+            Check(w.GrainOffset.HasAnimatedProperties && changed>sample.Length/3,
+                $"Visible grain changes {state} ({changed}/{sample.Length} pixels)");
+        }
+        async Task Heart()
+        {
+            var item=new SongItem{Link="https://soundcloud.com/forss/flickermood"};
+            w.NowLike.DataContext=item;
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            var icon=(System.Windows.Shapes.Path)w.NowLike.Template.FindName("heart",w.NowLike);
+            Check(icon.Fill==null && icon.Stroke!=null,"Unliked heart is outlined");
+            item.IsLiked=true;
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            Check(icon.Stroke==null && icon.Fill==w.FindResource("Liked"),"Confirmed heart is solid");
+            item.IsLiked=false;
+            await Dispatcher.Yield(DispatcherPriority.Background);
+        }
+        try
+        {
+            w.Show();
+            await Task.Delay(420);
+            Check(w.ModernCheck.Visibility==Visibility.Visible && Accent()==Color.FromRgb(213,180,101) && w.ScopeTitle.Text=="同調波形","Legacy selection opens EVA Modern");
+            w.Volume.Percent=26;
+            await Heart();
+            Check(w.Film.IsVisible && !w.Film.IsHitTestVisible && w.Film.Background is ImageBrush { IsFrozen:true } &&
+                w.BigClock.HasBloom && w.Digital.HasBloom && w.PulseTop.Effect!=null,"Modern film, clock and source bloom");
+            var grain=w.Film.Background;
+            Check(w.GrainSlider.Value==50 && w.Film.Opacity==.5 && w.GrainValue.Text=="50%","Legacy profiles keep the old grain strength");
+            await MovingGrain("on idle Modern");
+            CheckHeader(w);
+            Capture(w,"eva-modern");
+            Click(w.ThemeButton);
+            w.GrainSlider.Value=0;
+            await Task.Delay(180);
+            Check(!w.Film.IsVisible && !w.GrainOffset.HasAnimatedProperties && w.Vignette.IsVisible &&
+                w.BigClock.HasBloom && w.GrainValue.Text=="0%","Zero disables only the grain and its animation");
+            w.GrainSlider.Value=100;
+            Check(w.Film.Opacity==1 && w.Film.Background==grain && w.GrainValue.Text=="100%","Full intensity reuses the texture");
+            await MovingGrain("at full intensity");
+            w.GrainSlider.Value=72;
+            Capture(w,"grain-modern");
+            Click(w.MonoTheme);
+            Check(w.GrainSlider.Value==50,"Mono has an independent default");
+            w.MonoHex.Text="#abc";
+            Check(Accent()==Color.FromRgb(170,187,204),"Short HEX preview");
+            Check(w.PlayButton.Effect is System.Windows.Media.Effects.DropShadowEffect glow &&
+                glow.Color==Accent() && glow.ShadowDepth==0,"Play button glow matches Mono accent");
+            w.MonoHex.Text="#gh";
+            Check(!w.MonoApply.IsEnabled && Accent()==Color.FromRgb(170,187,204),"Invalid HEX rejected");
+            w.MonoHex.Text="fafafa";
+            Click(w.MonoApply);
+            await Task.Delay(260);
+            await Heart();
+            Check(w.Film.IsVisible && w.Film.Background==grain && w.BigClock.HasBloom,"Mono reuses the grain texture and uses bloom");
+            await MovingGrain("on idle Mono");
+            Capture(w,"eva-mono");
+            Click(w.ThemeButton);
+            w.MonoHex.Text="#51E5C6";
+            w.GrainSlider.Value=32;
+            await Task.Delay(260);
+            Capture(w,"eva-hex");
+            Click(w.MonoApply);
+            await Task.Delay(210);
+            Capture(w,"eva-color");
+            w.Width=w.MinWidth;w.Height=w.MinHeight;
+            ChooseSpeed(w,1.75);
+            w.Volume.Percent=.01;
+            await Task.Delay(320);
+            Capture(w,"eva-narrow");
+            CheckHeader(w);
+            Click(w.ThemeButton);
+            await Task.Delay(180);
+            Check(w.MonoHex.IsVisible && w.MonoHex.TranslatePoint(new Point(),w.Root).Y<w.Root.ActualHeight/2,
+                "Color editor opens under the compact header");
+            Check(w.GrainSlider.IsVisible && w.GrainSlider.ActualWidth>200 &&
+                w.GrainSlider.TranslatePoint(new Point(0,w.GrainSlider.ActualHeight),w.Root).Y<w.Root.ActualHeight,
+                "Grain slider fits below the HEX editor in the smallest window");
+            Capture(w,"grain-mono-small");
+            Click(w.SearchTab);
+            Check(!w.ThemePicker.IsVisible && w.tab=="Search","Top navigation dismisses the appearance menu");
+            Check(w.Percent.ActualWidth>=w.Percent.DesiredSize.Width-w.Percent.Margin.Left-1 && w.Volume.ActualWidth>50,"Narrow volume control");
+        }
+        finally { w.Close(); }
+        w=new MainWindow(true,folder);
+        try
+        {
+            w.Show();await Task.Delay(250);
+            Check(w.MonoCheck.Visibility==Visibility.Visible && Accent()==Color.FromRgb(81,229,198),"Mono HEX restored");
+            Click(w.ThemeButton);
+            w.MonoHex.Text="#123";Click(w.MonoApply);
+            await Task.Delay(200);
+            Capture(w,"eva-ink");
+            await w.AddFiles(["build/Проба 1.wav"]);
+            await w.ShowTab("Home");
+            await Task.Delay(250);
+            Click(w.PlayButton);
+            await Task.Delay(160);
+            Check(!w.IsRunning,"Playback paused during FX test");
+            Click(w.ThemeButton);w.MonoHex.Text="#F00012";Click(w.MonoApply);
+            Check(w.LikesSource.Effect==null && w.LikesLabel.Effect==null,"Center likes button and label stay free of glow");
+            Check(w.Percent.Effect==null,"Volume percentage stays free of glow");
+            w.CommitSeek(.42*w.SeekBar.ActualWidth);
+            await Task.Delay(150);
+            var seekTrack=(System.Windows.Controls.Primitives.Track)w.SeekBar.Template.FindName("PART_Track",w.SeekBar);
+            Check(seekTrack.Thumb.Effect is System.Windows.Media.Effects.DropShadowEffect thumbGlow &&
+                thumbGlow.Color==Accent(),"Seek thumb uses the current accent");
+            Capture(w,"paused-glow");
+            await MovingGrain("with playback paused");
+            await w.ShowTab("Search");
+            await Task.Delay(220);
+            await MovingGrain("in search");
+            w.WindowState=WindowState.Minimized;
+            await Task.Delay(160);
+            Check(!w.GrainOffset.HasAnimatedProperties,"Grain stops while minimized");
+            w.WindowState=WindowState.Normal;
+            await w.ShowTab("Home");
+            await Task.Delay(250);
+            await MovingGrain("after restoring the window");
+            Check(w.GrainSlider.Value==32 && w.Film.Opacity==.32,"Mono strength survives restart and minimize");
+            Click(w.ThemeButton);Click(w.ModernTheme);
+            Check(w.GrainSlider.Value==72,"Modern strength survives theme changes and restart");
+            Click(w.ThemeButton);Click(w.EvaTheme);
+            await Task.Delay(200);
+            Check(w.FullScope.IsVisible && Accent()==Color.FromRgb(240,135,36),"EVA Original restored");
+            await Heart();
+            Check(!w.Film.IsVisible && !w.GrainOffset.HasAnimatedProperties && !w.BigClock.HasBloom && !w.Digital.HasBloom && w.PulseTop.Effect==null,"Original excludes film and clock bloom");
+            Capture(w,"eva-original");
+            Click(w.ThemeButton);
+            w.GrainSlider.Value=20;
+            await Task.Delay(260);
+            Check(w.Film.IsVisible && !w.Vignette.IsVisible && !w.BigClock.HasBloom,"Original can opt into grain alone");
+            Capture(w,"grain-original");
+        }
+        finally { w.Close(); }
+        w=new MainWindow(true,folder);
+        try
+        {
+            w.Show();
+            Check(w.GrainSlider.Value==20,"Closing the app with the picker open preserves grain");
+            Click(w.ThemeButton);
+            w.GrainSlider.Value=0;
+            Click(w.ThemeButton);
+            Check(!w.FilmLayer.IsVisible && !w.GrainOffset.HasAnimatedProperties,"Original at zero skips the entire overlay");
+        }
+        finally { w.Close(); }
+    }
+
+    static async Task CheckTempo()
+    {
+        foreach (var file in new[]{"build/Проба 1.wav","build/Проба 2.mp3"})
+        foreach (var speed in new[]{.5,1.25,2})
+        {
+            using var clip=new LoopSource(file) { Gain=1, Repeat=false };
+            clip.SetSpeed(speed);
+            var data=new float[1024*clip.WaveFormat.Channels];
+            long total=0;
+            int n;
+            while ((n=clip.Read(data))>0 && total<clip.Samples*4) total+=n;
+            double playbackSpeed=(double)clip.Samples/total;
+            Console.WriteLine($"{Path.GetExtension(file)} speed {speed:F2} -> {playbackSpeed:F3}");
+            Check(Math.Abs(playbackSpeed-speed)<.07, "Stretched duration");
+            clip.Seek(.3);
+            Check(Math.Abs(clip.Fraction-.3)<.001 && clip.Read(data)>0,"Seek flushes previous audio");
+            clip.SetSpeed(1);
+            Check(clip.Read(data)>0,"Can return to 1x");
+        }
+        var w=new MainWindow(true,Path.GetFullPath("build/studioQA/tempo-"+Guid.NewGuid()));
+        w.Show();
+        try
+        {
+            await w.AddFiles(["build/Проба 1.wav","build/Проба 2.mp3","build/Тишина.wav"]);
+            await w.ShowTab("Home");
+            w.Volume.Percent=.01;
+            await Task.Delay(750);
+            Check(w.Spectrum.Energy>.4 && w.Spectrum.Levels[2]==w.Spectrum.Energy,"440 Hz WAV detected at 0.01%");
+            Click(w.PlayButton);
+            await Task.Delay(110);
+            Check(w.Spectrum.Energy>0 && w.Spectrum.Energy<.85 && !w.Sampling, "Pause fades the meter");
+            await Task.Delay(700);
+            Console.WriteLine($"Local pause {w.IsRunning} {w.Sampling} {w.Spectrum.Energy:F4}");
+            Check(w.Spectrum.Energy==0,"Pause fades completely");
+            w.CommitSeek(.7*w.SeekBar.ActualWidth);
+            Check(!w.IsRunning && Math.Abs(w.SeekBar.Value-.7)<.015,"Paused WAV seeks on a single click");
+            Check(w.BigClock.Digits is >102 and <124 && w.ClockLabel.Text=="経過時間","Elapsed timer follows paused seek");
+            Click(w.LocalTime);
+            Click(w.TrackTime);
+            Check(w.BigClock.Digits is >102 and <124,"Clock returns to elapsed time");
+            w.Volume.Percent=0;
+            ChooseSpeed(w,1.5);
+            Click(w.PlayButton);
+            await Task.Delay(450);
+            Check(w.Spectrum.Energy>.3 && w.IsRunning, "Stretched WAV remains live before gain");
+            w.WindowState=WindowState.Minimized;
+            await Task.Delay(250);
+            Check(!w.Sampling && w.Spectrum.Frames==0 && w.IsRunning,"Local analysis stops when minimized");
+            w.WindowState=WindowState.Normal;
+            await w.PlayItem(w.Upcoming.Items.Cast<SongItem>().First(),false);
+            await Task.Delay(720);
+            Console.WriteLine($"MP3 after restore: running={w.IsRunning}, suspended={w.VisualsSuspended}, sampling={w.Sampling}, frames={w.Spectrum.Frames}, energy={w.Spectrum.Energy:F2}, speed={w.Speed:F2}");
+            Check(w.Spectrum.Energy>.3 && w.Speed==1.5,"MP3 spectrum and speed persist across tracks");
+            await w.PlayItem(w.Upcoming.Items.Cast<SongItem>().First(),false);
+            await Task.Delay(850);
+            Console.WriteLine($"Silence: running={w.IsRunning}, suspended={w.VisualsSuspended}, sampling={w.Sampling}, frames={w.Spectrum.Frames}, energy={w.Spectrum.Energy:F2}");
+            Check(w.Spectrum.Energy==0 && w.Spectrum.Beat==0 && w.Spectrum.Frames>0,"Silent file does not create fake animation");
+            w.Volume.Percent=200;
+            Check(w.Percent.Foreground==w.FindResource("Accent"),"200 percent normal accent");
+            w.Volume.Percent=220;
+            Check(w.Percent.Foreground==w.FindResource("VolumeWarning"),"220 percent red");
+            w.Width=w.MinWidth; w.Height=w.MinHeight;
+            Click(w.SpeedButton);
+            await Task.Delay(440);
+            Capture(w,"tempo-small");
+            Click(w.SpeedChoices.Children.Cast<Button>().Single(b=>(double)b.Tag==1));
+            Click(w.ThemeButton); Click(w.ModernTheme);
+            Check(w.Percent.Foreground==w.FindResource("VolumeWarning"),"Modern warning color");
+            await Task.Delay(200);
+            Capture(w,"tempo-modern-small");
+            w.Volume.Percent=0;
+        }
+        finally { w.Close(); }
+    }
+
+
+    static async Task CheckPreload()
+    {
+        string folder=Path.GetFullPath("build/studioQA/preload-"+Guid.NewGuid());
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder,"collection.txt"),"forss");
+        var w=new MainWindow(true,folder);
+        w.Show();
+        try
+        {
+            w.StartPreload();
+            for(int i=0;i<130 && !w.cache.TryGetValue("/forss/likes",out _);i++) await Task.Delay(250);
+            Check(w.tab=="Home" && w.cache.TryGetValue("/forss/likes",out var liked) && liked.Count>0,
+                "Public likes preloaded without leaving Home");
+            Click(w.LikesSource);
+            for(int i=0;i<20 && w.rows.Count==0;i++) await Task.Delay(100);
+            Check(w.rows.Count>0 && w.tab=="Likes", "Cached likes open without a second network request");
+        }
+        finally { w.Close(); }
+    }
+
+    static async Task CheckMedia()
+    {
+        var w=new MainWindow(true,Path.GetFullPath("build/studioQA/media-"+Guid.NewGuid())) { TestMedia = true };
+        w.Show();
+        try
+        {
+            string path=Path.GetFullPath("build/Проба 1.wav");
+            var file=new SongItem { Name="Test tone", FilePath=path, Link=path };
+            await w.PlayItem(file,true);
+            await Task.Delay(1500);
+            Check(w.Transport?.IsEnabled==true && w.Transport.PlaybackStatus==Windows.Media.MediaPlaybackStatus.Playing &&
+                w.Transport.DisplayUpdater.MusicProperties.Title=="Test tone", "Windows media controls for WAV");
+            Check(w.MixerLinked, "WASAPI session linked to the Windows mixer");
+            Click(w.PlayButton);
+            Check(w.Transport!.PlaybackStatus==Windows.Media.MediaPlaybackStatus.Paused, "Windows shows pause");
+            var a=new SongItem{Link="https://soundcloud.com/forss/flickermood",Name="Flickermood",Artist="Forss"};
+            w.rows=[a,file];
+            await w.PlayItem(a,true);
+            for(int i=0;i<140 && w.widget.Position<1;i++) await Task.Delay(250);
+            await Task.Delay(2800);
+            Check(w.widget.Playing && w.Transport.DisplayUpdater.MusicProperties.Title==a.Name &&
+                w.Transport.DisplayUpdater.MusicProperties.Artist==a.Artist, "SoundCloud metadata in Windows");
+            // A muted WebView may not open a Windows audio session. The test
+            // widget is at zero gain. Verify that before enabling its audio path.
+            if (!w.MixerLinked && await w.widget.Player!.ExecuteScriptAsync("volume===0")== "true")
+            {
+                w.widget.Player.IsMuted=false;
+                Click(w.PlayButton);
+                await Task.Delay(500);
+                Click(w.PlayButton);
+                await Task.Delay(3200);
+                w.widget.Player.IsMuted=true;
+            }
+            Check(w.MixerLinked, "WebView2 session linked to the Windows mixer");
+            w.WindowState=WindowState.Minimized;
+            await Task.Delay(2500);
+            double position=w.widget.Position;
+            await Task.Delay(3100);
+            Check(w.widget.Position-position>1.3, "Playback keeps advancing when hidden");
+            w.widget.Seek(w.widget.Duration-3);
+            for (int i=0;i<55 && w.current==a;i++) await Task.Delay(250);
+            Check(w.current==file,"Queue advances while minimized");
+        }
+        finally { w.Close(); }
+    }
+
+    static async Task CheckSignal()
+    {
+        var w=new MainWindow(true,Path.GetFullPath("build/studioQA/meter-"+Guid.NewGuid()));
+        w.Show();
+        try
+        {
+            w.Volume.Percent=.01;
+            Click(w.SearchTab);
+            w.Query.Text="Flickermood";
+            Click(w.SearchButton);
+            for(int i=0;i<180 && w.rows.Count==0;i++) await Task.Delay(250);
+            var track=w.rows.First(t=>t.Link=="https://soundcloud.com/forss/flickermood");
+            await w.PlayItem(track,true);
+            await w.ShowTab("Home");
+            for(int i=0;i<150 && w.widget.Position<2;i++) await Task.Delay(250);
+            Check(w.widget.Playing && w.widget.Player!.IsMuted, "Live widget plays in isolation");
+            Console.WriteLine($"Quiet SC: {w.Spectrum.Frames} frames, {w.Spectrum.Energy:F2} energy");
+            Capture(w,"reactive-quiet");
+            var quiet=w.Spectrum.Frames>1 && w.Spectrum.Energy>0;
+            ChooseSpeed(w,1.75);
+            await Task.Delay(900);
+            var position=w.widget.Position;
+            int elapsed=w.BigClock.Digits;
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            await Task.Delay(4000);
+            double rate=(w.widget.Position-position)/watch.Elapsed.TotalSeconds;
+            Console.WriteLine($"Cloud rate: {w.widget.ActualSpeed:F2} actual time ratio {rate:F2}");
+            Check(w.BigClock.Digits>elapsed,"Cloud timer counts forward at selected speed");
+            w.Volume.Percent=220;
+            await Task.Delay(6000);
+            Capture(w,"reactive-cloud");
+            Click(w.SpeedButton);
+            await Task.Delay(340);
+            Capture(w,"speed-picker");
+            Click(w.SpeedChoices.Children.Cast<Button>().Single(b=>(double)b.Tag==1.75));
+            Check(w.Spectrum.Energy>0,"Live spectrum at 220%");
+            Check(quiet,"Live spectrum at 0.01%");
+            Check(w.widget.ActualSpeed==1.75 && rate>1.3 && rate<2.2,"Cloud speed changes the real playback position");
+            ChooseSpeed(w,1);
+            w.CommitSeek(.42*w.SeekBar.ActualWidth);
+            await Task.Delay(1300);
+            Check(w.widget.Playing && Math.Abs(w.widget.Position/w.widget.Duration-.42)<.04,"Click seeks on SoundCloud");
+            w.WindowState=WindowState.Minimized;
+            await Task.Delay(1200);
+            Check(!w.Sampling && w.Spectrum.Frames==0 && w.widget.Playing,"Minimized cloud stops analysis, keeps music");
+            w.WindowState=WindowState.Normal;
+            await Task.Delay(1000);
+            Check(w.Spectrum.Energy>0,"Restored cloud spectrum");
+            Click(w.PlayButton);
+            await Task.Delay(950);
+            Console.WriteLine($"Cloud pause {w.widget.Playing} {w.Sampling} {w.Spectrum.Energy:F4}");
+            Check(!w.widget.Playing && !w.Sampling && w.Spectrum.Energy==0,"Paused cloud fades to zero");
+            w.CommitSeek(.60*w.SeekBar.ActualWidth);
+            await Task.Delay(900);
+            Check(!w.widget.Playing && Math.Abs(w.widget.Position/w.widget.Duration-.6)<.04,"Seek maintains paused state");
+        }
+        finally { w.Close(); }
+    }
+
+    static async Task CheckWeather()
+    {
+        var fixture=new Dictionary<string,decimal?[]> { ["time"]=[3600,7200,10800] };
+        for (int n=0;n<40;n++)
+        {
+            string key=n==0 ? "" : "_member"+n.ToString("00");
+            fixture["rain"+key]=[2,n<10 ? .1m : 0,0];
+            fixture["snowfall"+key]=[0,n<30 ? .07m : 0,0];
+        }
+        var sample=System.Text.Json.JsonSerializer.SerializeToElement(new {hourly=fixture});
+        var forecast=MoscowWeather.ParseChances(sample,DateTimeOffset.FromUnixTimeSeconds(4900));
+        Check(forecast is {Snow:75,Rain:25} && forecast.Until.ToUnixTimeSeconds()==7200,
+            "Separate snow and rain probabilities use the hour ending at the next boundary");
+        Check(MoscowWeather.ParseChances(sample,DateTimeOffset.FromUnixTimeSeconds(12500))==null,
+            "Expired forecast is not shown as zero");
+        var w=new MainWindow(true,Path.GetFullPath("build/studioQA/weather-"+Guid.NewGuid()));
+        w.Show();
+        try
+        {
+            w.InitializeWeather();
+            for(int i=0;i<120 && w.RainCell.ToolTip==null;i++) await Task.Delay(100);
+            Check(w.MoscowTemperature.Text!="—°C" && w.SnowChance.Text!="—%" && w.RainChance.Text!="—%",
+                "Automatic live Moscow conditions and precipitation from Open-Meteo");
+            await Task.Delay(480);
+            Capture(w,"weather-home");
+            Check(w.EvaSpeed.IsVisible,"EVA speed indicator");
+            w.Width=w.MinWidth;
+            await Task.Delay(280);
+            Capture(w,"weather-narrow");
+            Check(w.WeatherCell.IsVisible && w.RainCell.IsVisible && w.SnowCell.IsVisible &&
+                w.RainCell.TranslatePoint(new Point(),w).X < w.SnowCell.TranslatePoint(new Point(),w).X,
+                "Weather stays visible with rain before snow at minimum width");
+            w.ShowWeather(null,null);
+            Check(w.MoscowTemperature.Text=="—°C" && w.RainChance.Text=="—%" && w.SnowChance.Text=="—%","Weather offline state");
+            Click(w.ThemeButton);Click(w.ModernTheme);
+            Check(w.EvaSpeed.IsVisible && w.WeatherCell.IsVisible,"Modern keeps EVA weather and speed control");
+        }
+        finally { w.Close(); }
+    }
+
+    static async Task CheckWaveMotion()
+    {
+        var w=new MainWindow(true,Path.GetFullPath("build/studioQA/motion-"+Guid.NewGuid()));
+        w.Show();
+        try
+        {
+            await Task.Delay(500);
+            var scope=w.FullScope;
+            var viewport=(ContainerVisual)VisualTreeHelper.GetChild(scope,0);
+            var layer=(DrawingVisual)viewport.Children[0];
+            var shift=(TranslateTransform)layer.Transform;
+            double x=shift.X;
+            await Task.Delay(350);
+            Check(shift.X>x,"Wave moves right in dashboard view");
+            Click(w.PhaseMode);
+            await Task.Delay(400);
+            x=shift.X;
+            double period=layer.ContentBounds.Width-scope.ActualWidth;
+            double distance=0;
+            int wraps=0;
+            var elapsed=System.Diagnostics.Stopwatch.StartNew();
+            while(elapsed.Elapsed.TotalSeconds<18)
+            {
+                await Task.Delay(120);
+                double next=shift.X,step=next-x;
+                if (step < -period/2) { wraps++; step+=period; }
+                if (step<-.01 || layer.Transform.Value.M22!=1 ||
+                    next>0 || layer.ContentBounds.Right+next<scope.ActualWidth)
+                    throw new Exception("Wave reversed, deformed or left the display uncovered");
+                distance+=step;
+                x=next;
+            }
+            Check(wraps>=1 && distance>period,"Expanded wave travels right across a complete loop");
+            scope.Animate(false);
+            double paused=shift.X;
+            await Task.Delay(250);
+            Check(Math.Abs(shift.X-paused)<.01,"Pause freezes the current phase");
+            scope.Animate(true);
+            await Task.Delay(300);
+            double advance=shift.X-paused;
+            if (advance < -period/2) advance+=period;
+            Check(advance>0 && advance<period*.15,"Resume continues from the same phase");
+        }
+        finally { w.Close(); }
+    }
+
     static async Task CheckAppearance()
     {
         string profile = Path.GetFullPath("build/studioQA/ui-" + Guid.NewGuid());
@@ -290,6 +1214,16 @@ static class Program
             .Select(g=>g.GlyphTypeface.FontUri.ToString()).Distinct().ToList();
         Console.WriteLine("Kanji glyphs: " + string.Join(", ",faces));
         Check(w.tab=="Home" && w.FullScope.IsVisible && w.BigClock.IsVisible, "EVA homepage by default");
+        Check(w.CollectionTabs.Children.Cast<Button>().SequenceEqual(new[]{w.LikesTab,w.DailyTab,w.WeeklyTab,w.SetsTab,w.FilesTab}),
+            "Library tabs follow Likes, Daily, Weekly, Playlists, Files");
+        Check(w.LikesLabel.Text=="愛聴曲" && w.FindName("BeatHatch")==null && w.SourcePaths.IsVisible &&
+              w.PulseTop.RenderTransform.HasAnimatedProperties, "Japanese likes button, active source routing, no redundant header");
+        Click(w.DailySource);
+        Check(w.tab=="Daily","Daily Drops opens from the left node");
+        Click(w.HomeTab);
+        Click(w.WeeklySource);
+        Check(w.tab=="Weekly","Weekly Wave opens from the right node");
+        Click(w.HomeTab);
         Check(w.Title=="面倒" && w.FindName("FxButton")==null && w.LibraryTab.ContextMenu!=null,
             "Japanese title and no persistent effects or account buttons");
         Click(w.PhaseMode);
@@ -318,15 +1252,15 @@ static class Program
         Click(w.ThemeButton);
         await Task.Delay(240);
         Capture(w,"eva-picker");
-        Click(w.ClassicTheme);
-        Check(!w.AccentLine.IsVisible && !w.LargeScope.IsVisible,"Classic hides EVA graphics");
+        Click(w.ModernTheme);
+        Check(w.AccentLine.IsVisible && w.ModernCheck.Visibility==Visibility.Visible,"Modern keeps EVA graphics");
         await Task.Delay(150);
-        Capture(w,"classic");
+        Capture(w,"modern");
         w.Close();
         w = new MainWindow(true, profile);
         w.Show();
         await Task.Delay(230);
-        Check(!w.AccentLine.IsVisible, "Theme survives restart");
+        Check(w.ModernCheck.Visibility==Visibility.Visible, "Theme survives restart");
         Click(w.ThemeButton);
         Click(w.EvaTheme);
         Check(w.AccentLine.IsVisible, "EVA effects always active");
@@ -337,6 +1271,13 @@ static class Program
         Click(w.HomeTab);
         await Task.Delay(250);
         Capture(w,"eva-home");
+        Check(w.SourcePaths.IsVisible && w.ToggleUpcoming.IsVisible,"Sources stay accessible during playback");
+        Check(w.SourceTitle.Text=="音源選択" && w.ToggleUpcoming.Content as string=="次曲","Japanese source header");
+        Click(w.ToggleUpcoming);
+        Check(w.Upcoming.IsVisible && !w.SourcePaths.IsVisible,"Upcoming list is still available");
+        Check(w.SourceTitle.Text=="次曲" && w.ToggleUpcoming.Content as string=="音源選択","Japanese upcoming header");
+        Capture(w,"eva-upcoming");
+        Click(w.ToggleUpcoming);
         Click(w.DockQueue);
         await Task.Delay(250);
         Capture(w,"eva-queue");
@@ -350,9 +1291,9 @@ static class Program
         Check(w.tab=="Search" && w.SearchBar.IsVisible && w.current==selected,"Search is separate from the wave");
         Click(w.HomeTab);
         Click(w.ThemeButton);
-        Click(w.ClassicTheme);
+        Click(w.ModernTheme);
         await Task.Delay(240);
-        Capture(w,"classic-playing");
+        Capture(w,"modern-playing");
         Check(w.current != null && w.IsRunning, "Switching themes keeps playing");
         Click(w.ThemeButton); Click(w.EvaTheme);
         w.Width = w.MinWidth;
@@ -527,19 +1468,44 @@ static class Program
         var controls = (StackPanel)w.PlayButton.Parent;
         Check(controls.Children.Cast<Button>().SequenceEqual(new[]{w.NowLike,w.Prev,w.PlayButton,w.Next,w.RepeatButton}), "Bottom controls order and no external link");
         var heart = Descendant<Button>(firstItem, b=>b.Style==w.FindResource("HeartButton")) ?? throw new Exception("Like button missing");
+        track!.LikePending=true;
+        await Dispatcher.Yield(DispatcherPriority.Background);
+        Check(new[]{heart,w.NowLike}.All(b=>!b.IsEnabled &&
+            b.Template.FindName("heart",b) is System.Windows.Shapes.Path { IsVisible:true, Stroke:not null, Fill:null }),
+            "Row and transport hearts stay visible while another click is disabled");
+        track.LikePending=false;
+        await Dispatcher.Yield(DispatcherPriority.Background);
         Click(heart);
         for(int i=0;i<145 && track!.LikePending;i++) await Task.Delay(250);
-        Check(w.LikeLogin.IsVisible && w.widget.Playing && !track!.IsLiked && !track.LikePending,
+        Check(w.LikeLogin.IsVisible && w.LikeLogin.Tag==track && w.widget.Playing && !track!.IsLiked && !track.LikePending,
             "Real signed-out page asks to log in and row heart does not trigger pause");
+        w.OfferRetry(track!,true,"Test retry");
+        Check(w.RetryLike.IsVisible && w.RetryLike.Content.ToString()=="再試行" && !w.LikeLogin.IsVisible,"Retry is inside the player");
+        int windows=Application.Current.Windows.Count;
+        Click(w.RetryLike);
+        for(int i=0;i<155 && track!.LikePending;i++) await Task.Delay(250);
+        Check(w.LikeLogin.IsVisible && w.LikeLogin.Tag==track && w.widget.Playing && !track!.IsLiked &&
+              Application.Current.Windows.Count==windows, "Retry never opens a track window or marks an unconfirmed heart");
         w.Banner.Visibility = Visibility.Collapsed;
         await CheckLikeControl(w);
+        w.cache.Remove("/you/likes");
         w.ConfirmLike(track!,true);
+        Check(w.cache.TryGetValue("/you/likes",out var added) && added.Single().Link==track!.Link,"First confirmed like appears even before loading the library");
+        var stale=new List<SongItem>();
+        w.MergeRecentLikes(stale,true);
+        Check(stale.Count==1 && stale[0].Link==track!.Link,"Confirmed like survives a stale collection response");
         await Task.Delay(100);
         Check(w.NowLike.ToolTip.ToString()!.Contains("削除") && track!.IsLiked, "Heart updates after confirmation");
+        var activeHeart=(System.Windows.Shapes.Path)w.NowLike.Template.FindName("heart",w.NowLike);
+        Check(activeHeart.Stroke==null && activeHeart.Fill is SolidColorBrush brush && brush.Color==Color.FromRgb(255,85,0),
+            "Active heart has the solid SoundCloud orange fill");
         Check(w.Volume.Limit == 300 && w.Volume.Percent == 300 &&
             await web.ExecuteScriptAsync("boostReady && !disabled && volume===300") == "true",
             "SoundCloud output processor active at 300%");
         w.ConfirmLike(track!,false);
+        Check(w.cache.TryGetValue("/you/likes",out var removed) && removed.Count==0,"Unlike clears preloaded likes");
+        w.MergeRecentLikes(stale,true);
+        Check(stale.Count==0,"Confirmed unlike survives a stale collection response");
         Check(!track!.IsLiked, "Confirmed unlike");
         w.Volume.Percent = 74;
         await Task.Delay(180);
@@ -554,9 +1520,9 @@ static class Program
             Capture(w,"cloud-"+name);
             Click(w.PhaseMode);
         }
-        Click(w.ThemeButton); Click(w.ClassicTheme);
+        Click(w.ThemeButton); Click(w.ModernTheme);
         await Task.Delay(250);
-        Capture(w,"cloud-classic");
+        Capture(w,"cloud-modern");
         Click(w.ThemeButton); Click(w.EvaTheme);
         Check(w.current==track && w.widget.Playing,"Switching instruments and themes keeps the SoundCloud stream playing");
         Click(w.DockQueue);
@@ -614,8 +1580,33 @@ static class Program
           target.onclick=()=>{main++;target.classList.toggle('sc-button-selected')};
           if (call(null)!=='clear'||call(true)!=='sent'||call(true)!=='liked'||call(false)!=='sent'||call(null)!=='clear')return false;
           if(action(doc,point,'/example/different',true)!=='wait')return false;
-          doc.querySelector('header').innerHTML='<button class="loginButton"></button>';
-          return call(true)==='login' && main===2 && other===0;
+            doc.querySelector('header').innerHTML='<div class="userNav"></div><button hidden class="loginButton"></button>';
+            target.setAttribute('aria-pressed','true');
+            if (call(true)!=='liked' || call(null)!=='liked')return false;
+            target.className='';
+            target.setAttribute('aria-label','Unlike');
+            target.removeAttribute('aria-pressed');
+            if(call(null)!=='liked')return false;
+            target.setAttribute('aria-label','Like');
+            if(call(null)!=='clear')return false;
+            target.disabled=true;
+            if(call(true)!=='disabled')return false;
+            target.disabled=false;
+            doc.querySelector('header').innerHTML='<button class="header__moreButton"></button>';
+            if(call(true)!=='wait'||action(doc,point,point.pathname,null,true)!=='clear')return false;
+            const search={origin:point.origin,pathname:'/search/sounds'};
+            const card=path=>'<div class="sound"><a class="soundTitle__title" href="https://soundcloud.com'+path+'">Same title</a><div class="soundActions"><button class="sc-button-like"></button></div></div>';
+            doc.body.insertAdjacentHTML('beforeend',card('/other/song')+card(point.pathname));
+            const cards=doc.querySelectorAll('.sound button');
+            cards[0].onclick=()=>other++;
+            let matched=0;
+            cards[1].onclick=()=>{matched++;cards[1].setAttribute('aria-pressed','true')};
+            const fromSearch=()=>action(doc,search,point.pathname,true,true,true);
+            if(fromSearch()!=='sent'||fromSearch()!=='liked'||matched!==1)return false;
+            doc.body.insertAdjacentHTML('beforeend',card(point.pathname));
+            if(fromSearch()!=='wait')return false;
+            doc.querySelector('header').innerHTML='<button class="loginButton"></button>';
+            return call(true)==='login' && fromSearch()==='login' && main===2 && other===0;
         })()
         """;
         Check(await w.widget.Player!.ExecuteScriptAsync(fixture.Replace("CHECK_LIKE", Library.LikeControl)) == "true",

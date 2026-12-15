@@ -25,8 +25,13 @@ internal sealed class RecentCache<T>(int capacity) where T : class
         {
             Remove(key);
             entries.Add(key, (value, order.AddFirst(key)));
-            if (entries.Count > capacity) Remove(order.Last!.Value);
+            Trim(capacity);
         }
+    }
+
+    internal void Trim(int limit)
+    {
+        while (order.Count>limit && order.Last!=null) Remove(order.Last.Value);
     }
 
     internal void Remove(string key)

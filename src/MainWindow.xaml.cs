@@ -19,7 +19,7 @@ public partial class MainWindow:Window
     readonly List<SongItem> files=[];
     internal List<SongItem> rows=[];
     internal readonly RecentCache<List<SongItem>> cache = new(24);
-    readonly RecentCache<BitmapSource> images = new(96);
+    readonly RecentCache<BitmapSource> images = new(64);
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(180)};
     readonly DispatcherTimer infoTimer=new(){Interval=TimeSpan.FromSeconds(6)};
     readonly DispatcherTimer collectionTimer = new(DispatcherPriority.Background)
@@ -50,12 +50,24 @@ public partial class MainWindow:Window
         widget=new Widget(this,lib,test);
         widget.Event=PlayerEvent;
         InitializeAppearance();
+        InitializeEqualizer();
+        InitializeLyrics();
+        InitializeWindowControls();
+        Gauges.IsVisibleChanged+=(_,_)=>{ if (Gauges.IsVisible) Tick(); };
+        if (!testing) InitializeWeather();
         SourceInitialized+=(_,_)=>{int dark=1;DwmSetWindowAttribute(new WindowInteropHelper(this).Handle,20,ref dark,4);};
         if (!test || testGlobalKeys) SourceInitialized += (_, _) => InitializeGlobalKeys();
         timer.Tick+=(_,_)=>Tick();
         StateChanged += (_, _) =>
         {
-            if (WindowState == WindowState.Minimized) lib.ReleaseIdle();
+            if (WindowState == WindowState.Minimized)
+            {
+                InterruptPreload();
+                lib.ReleaseIdle();
+                images.Trim(16);
+            }
+            else if (!testing && handle!=null && browsing==null && !InWave) StartPreload();
+            widget.UpdateVisibility();
             UpdateMotion();
             UpdateClock();
         };
@@ -77,17 +89,25 @@ public partial class MainWindow:Window
         var args=Environment.GetCommandLineArgs();
         if(!testing&&args.Length>1&&Supported(args[1])){await AddFiles(args[1..]);return;}
         await ShowTab("Home");
+        if (!testing && (handle != null || Directory.Exists(Path.Combine(folder,"Site"))))
+            StartPreload();
     }
     void Notify(string msg)
     {
-        LikeLogin.Visibility = Visibility.Collapsed;
+        LikeLogin.Visibility = RetryLike.Visibility = Visibility.Collapsed;
+        LikeLogin.Tag = RetryLike.Tag = null;
         Message.Text=Local(msg);Banner.Visibility=Visibility.Visible;infoTimer.Stop();infoTimer.Start();
     }
     void WindowClosed(object? o,EventArgs e)
     {
+        EndLyrics();
+        if (CommitFx()) SaveAppearance();
         closed=true;request++;browsing?.Cancel();changingLike?.Cancel();timer.Stop();infoTimer.Stop();
+        SaveEq();
+        CancelPreload();
         EndListening(); StopWave();
         ReleaseGlobalKeys();
+        CloseTransport();
         collectionTimer.Stop();
         Release();widget.Dispose();lib.Dispose();
         if (!testing) Volume.SaveLevel(Path.GetDirectoryName(folder)!);
@@ -104,6 +124,8 @@ public partial class MainWindow:Window
         DockTrack.Visibility = BrowserArea.Visibility;
         DockQueue.Visibility = HomePanel.Visibility;
         SearchBar.Visibility = tab=="Search" ? Visibility.Visible : Visibility.Collapsed;
+        LikesSearchBar.Visibility=InLikes ? Visibility.Visible : Visibility.Collapsed;
+        if (!InLikes) { ++filterRevision; LikesQuery.Clear(); }
         CollectionTabs.Visibility = library ? Visibility.Visible : Visibility.Collapsed;
         UpdateQueueConsole();
         if (library) librarySection=tab;
@@ -112,12 +134,14 @@ public partial class MainWindow:Window
             bool yes = (string)b.Tag==tab || (b==LibraryTab && library);
             b.Background=yes?Paint("NavActive"):Brushes.Transparent;
             b.Foreground=Paint(yes?"NavText":"Quiet");
+            if (yes) b.SetResourceReference(EffectProperty,"ActiveGlow"); else b.Effect=null;
         }
         AdaptMonitor();
     }
     async void GoHome(object sender, MouseButtonEventArgs e) => await ShowTab("Home");
     async void OpenTab(object sender,RoutedEventArgs e)
     {
+        CloseHeaderPopups();
         string key = (string)((Button)sender).Tag;
         if (key == "Search") { OpenCatalog(); return; }
         await ShowTab(key=="Library" ? librarySection : key);
@@ -125,6 +149,8 @@ public partial class MainWindow:Window
     void SelectCatalog(object sender,RoutedEventArgs e) => OpenCatalog();
     void OpenCatalog()
     {
+        if (LyricPage.IsVisible) HideLyrics();
+        if (EqOverlay.IsVisible) HideEq();
         if (tab != "Search" || Connection.IsVisible)
         {
             if(Query.Text.Length==0) Query.Text = lastSearch;
@@ -146,7 +172,7 @@ public partial class MainWindow:Window
     async void StartList(object sender,RoutedEventArgs e)
     {
         if (tab == "Wave") { await ShowTab("Wave",true); return; }
-        if(rows.FirstOrDefault(x=>!x.IsPlaylist) is {} item)await PlayItem(item,tab!="Queue");
+        if(VisibleTracks.FirstOrDefault(x=>!x.IsPlaylist) is {} item)await PlayItem(item,tab!="Queue");
     }
     void BlankState(string title,string text,string button,Action? act)
     {
@@ -159,10 +185,12 @@ public partial class MainWindow:Window
     void EmptyClick(object sender,RoutedEventArgs e)=>emptyAction?.Invoke();
     void SetRows(List<SongItem> data,bool more=false,bool keepPosition=false)
     {
+        int previousCount=rows.Count;
         rows=data;
         RefreshHearts(data);
         if(data.Count==0)
         {
+            Rows.ItemsSource=null;
             if(tab=="Queue")BlankState("Очередь пуста","Включи трек из поиска или библиотеки.","Найти трек",OpenCatalog);
             else if(tab=="Files")BlankState("Перетащи сюда MP3 или WAV","Можно добавить сразу несколько файлов.","Выбрать файлы",()=>Choose(this,new()));
             else if(tab=="Search")BlankState("Треков не найдено","Попробуй другое название трека или имя исполнителя.","Изменить запрос",()=>{Query.Focus();Query.SelectAll();});
@@ -172,6 +200,15 @@ public partial class MainWindow:Window
         for(int i=0;i<rows.Count;i++)rows[i].Index=i+1;
         Connection.Visibility=Loading.Visibility=Blank.Visibility=Visibility.Collapsed;
         Rows.Visibility=Visibility.Visible;
+        if (InLikes)
+        {
+            More.Visibility=!more || rows.Count>previousCount ? Visibility.Visible : Visibility.Collapsed;
+            More.IsEnabled=true;
+            More.Content=Local("Ещё");
+            ShowLikedTracks(keepPosition || more);
+            UpdateButtons();
+            return;
+        }
         var old=Rows.Items.Count;
         PlayAll.Visibility=rows.Any(x=>!x.IsPlaylist)?Visibility.Visible:Visibility.Collapsed;
         Rows.ItemsSource=rows.ToArray();
@@ -214,7 +251,7 @@ public partial class MainWindow:Window
         PlayAllText.Text = Local("Слушать");
         PlayAll.ToolTip = null;
         TitleText.Text=title??Label(tab);
-        if (!keepVisible) Sub.Text=key=="Files"?Local("MP3 и WAV"):"SoundCloud";
+        if (!keepVisible && !(more && InLikes)) Sub.Text=key=="Files"?Local("MP3 и WAV"):"SoundCloud";
         if(current==null)UpdateButtons();
         if(key=="Home")
         {
@@ -225,7 +262,7 @@ public partial class MainWindow:Window
             return;
         }
         if(key=="Queue") { ShowQueue(); return; }
-        if(key=="Wave"){await OpenWave(reload,id);return;}
+        if(key=="Wave"){InterruptPreload();await OpenWave(reload,id);return;}
         if(key=="Files"){lib.ReleaseIdle();SetRows(files);return;}
         if (key=="Search" && lastSearch.Length==0)
         {
@@ -243,6 +280,9 @@ public partial class MainWindow:Window
         var token = cts.Token;
         try
         {
+            if (IsPreloadedTab(key,path) && !more) await PrioritizeCollection(key,token);
+            else InterruptPreload();
+            token.ThrowIfCancellationRequested();
             if(key!="Search"&&handle==null&&(!signedIn || key is "Weekly" or "Daily"))
             {
                 var user=await lib.Discover(token);
@@ -254,14 +294,17 @@ public partial class MainWindow:Window
             string userPath=signedIn?"/you":"/"+handle;
             mode=path!=null||key is "Daily" or "Weekly"?"detail":key.ToLowerInvariant();
             route=path??(key switch{
-                "Weekly"=>Links.Collection("weekly",handle!),"Daily"=>Links.Collection("new-for-you",handle!),
-                "Likes"=>userPath+"/likes","Sets"=>userPath+"/sets",
+                "Weekly" or "Daily" or "Likes"=>CollectionRoute(key),"Sets"=>userPath+"/sets",
                 _=>"/search/sounds?q="+Uri.EscapeDataString(lastSearch)});
             string address=route;
             if (cache.TryGetValue(address, out var previous))
             {
-                if (!recommendation && !reload) { SetRows(previous); return; }
-                if (recommendation && !keepVisible)
+                if (!reload && (!IsPreloadedTab(key,path) || IsFresh(address) && (!recommendation || prefetched.Remove(address))))
+                {
+                    SetRows(previous);
+                    return;
+                }
+                if (!more && (recommendation || key is "Search" or "Likes") && !keepVisible)
                 {
                     SetRows(previous);
                     keepVisible = true;
@@ -275,15 +318,8 @@ public partial class MainWindow:Window
                 if(id!=request)return;
                 if(list.Count>0)Notify("Показываю открытые записи профиля.");
             }
-            if (signedIn && key=="Likes" && path==null)
-            {
-                foreach (var song in list.Where(x=>x.CanLike))
-                {
-                    song.IsLiked = true;
-                    confirmedLikes[song.Link] = true;
-                    foreach (var copy in Copies(song.Link)) copy.IsLiked = true;
-                }
-            }
+            if (signedIn && key=="Likes" && path==null) ApplyLikes(list,!more);
+            if (IsPreloadedTab(key,path) && !more && list.Count>0) { MarkFresh(address); prefetched.Remove(address); }
             if(more)list=rows.Concat(list).DistinctBy(x=>x.Link).ToList();
             if((key=="Likes" && path==null) || recommendation) ExcludeFromWave(list);
             if (keepVisible && list.Count == 0)
@@ -312,16 +348,17 @@ public partial class MainWindow:Window
         finally
         {
             if (ReferenceEquals(browsing, cts)) browsing = null;
-            if (tab is "Files" or "Home" or "Queue" || WindowState == WindowState.Minimized) lib.ReleaseIdle();
+            if (id==request && !testing && handle!=null && !InWave && !more && !automatic) StartPreload(key);
+            if (tab is "Files" or "Home" or "Queue" or "Daily" or "Weekly" || WindowState == WindowState.Minimized) lib.ReleaseIdle();
         }
     }
     static (string Link, string Name, string Artist, string Artwork) TrackInfo(SongItem item) =>
         (item.Link, item.Name, item.Artist, item.Artwork);
-    void OnScroll(object sender,ScrollChangedEventArgs e){}
     void Typing(object sender,TextChangedEventArgs e)
     {
         if(ClearQuery==null)return;
         bool blank=Query.Text.Length==0;
+        if (!blank && tab=="Search" && !closed) _=lib.PrepareSearch();
         SearchHint.Visibility=blank?Visibility.Visible:Visibility.Collapsed;
         ClearQuery.Visibility=!blank?Visibility.Visible:Visibility.Collapsed;
     }
@@ -351,6 +388,7 @@ public partial class MainWindow:Window
         SetNav();
         Rows.Visibility=More.Visibility=Blank.Visibility=PlayAll.Visibility=Reload.Visibility=Up.Visibility=Visibility.Collapsed;
         Connection.Visibility=Visibility.Visible;
+        LikesSearchBar.Visibility=Visibility.Collapsed;
         TitleText.Visibility = Visibility.Visible;
         Profile.Text=handle??"";ProfileInfo.Text="";
         TitleText.Text=Label(target);Sub.Text="SoundCloud";
@@ -366,33 +404,41 @@ public partial class MainWindow:Window
         try {Directory.CreateDirectory(folder);File.WriteAllText(Path.Combine(folder,"collection.txt"),nick);}catch{}
         await ShowTab(target,true);
     }
+    async Task ShowSoundCloudSignIn()
+    {
+        var env=await lib.BrowserEnvironment();
+        if(closed)return;
+        var web=new WebView2();
+        string title=eva?"ログイン · soundcloud.com":"Вход · soundcloud.com";
+        var dialog=new Window {Owner=this,Title=title,Background=Paint("Ground"),WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            Width=Math.Min(SystemParameters.WorkArea.Width-14,1080),Height=Math.Min(SystemParameters.WorkArea.Height-20,800)};
+        var panel=new DockPanel();
+        var done=new Button{Content=eva?"プレーヤーに戻る":"Готово  ·  Вернуться в плеер",Margin=new Thickness(9),Height=36,Width=254,Background=Paint("NavActive"),Foreground=Paint("NavText"),Style=(Style)FindResource(typeof(Button))};
+        done.Click+=(_,_)=>dialog.Close();
+        DockPanel.SetDock(done,Dock.Bottom);panel.Children.Add(done);panel.Children.Add(web);dialog.Content=panel;
+        dialog.Loaded+=async (_,_)=>{
+            try{
+                await web.EnsureCoreWebView2Async(env);
+                if(!dialog.IsVisible)return;
+                Library.Limit(web.CoreWebView2);
+                web.CoreWebView2.IsMuted=true;
+                web.ZoomFactor=.85;
+                web.CoreWebView2.Navigate("https://soundcloud.com/signin");
+            }catch{if(dialog.IsVisible)dialog.Close();}
+        };
+        dialog.ShowDialog();web.Dispose();
+    }
     async void SignIn(object sender,RoutedEventArgs e)
     {
         bool fromHeart = sender == LikeLogin;
+        var requested = fromHeart ? LikeLogin.Tag as SongItem : null;
+        LikeLogin.Tag=null;
+        InterruptPreload();
         string destination = fromHeart ? tab : target;
         Login.IsEnabled=false;
         try
         {
-            var env=await lib.BrowserEnvironment();
-            if(closed)return;
-            var web=new WebView2();
-            var dialog=new Window {Owner=this,Title=eva?"ログイン · soundcloud.com":"Вход · soundcloud.com",Background=Paint("Ground"),WindowStartupLocation=WindowStartupLocation.CenterOwner,
-                Width=Math.Min(SystemParameters.WorkArea.Width-14,1080),Height=Math.Min(SystemParameters.WorkArea.Height-20,800)};
-            var panel=new DockPanel();
-            var done=new Button{Content=eva?"プレーヤーに戻る":"Готово  ·  Вернуться в плеер",Margin=new Thickness(9),Height=36,Width=254,Background=Paint("NavActive"),Foreground=Paint("NavText"),Style=(Style)FindResource(typeof(Button))};
-            done.Click+=(_,_)=>dialog.Close();
-            DockPanel.SetDock(done,Dock.Bottom);panel.Children.Add(done);panel.Children.Add(web);dialog.Content=panel;
-            dialog.Loaded+=async (_,_)=>{
-                try{
-                    await web.EnsureCoreWebView2Async(env);
-                    if(!dialog.IsVisible)return;
-                    Library.Limit(web.CoreWebView2);
-                    web.CoreWebView2.IsMuted=true;
-                    web.ZoomFactor=.85;
-                    web.CoreWebView2.Navigate("https://soundcloud.com/signin");
-                }catch{if(dialog.IsVisible)dialog.Close();}
-            };
-            dialog.ShowDialog();web.Dispose();
+            await ShowSoundCloudSignIn();
             if(closed)return;
             var profile = await lib.Discover(CancellationToken.None);
             if (closed) return;
@@ -410,7 +456,9 @@ public partial class MainWindow:Window
                 OpenCatalog();
             else if (!fromHeart || (destination != "Wave" && destination != "Files"))
                 await ShowTab(destination, true, fromHeart ? detail : null, fromHeart ? detailTitle : null);
-            if (fromHeart) Notify("Вход выполнен. Нажми на сердце нужного трека.");
+            if (requested!=null) await ChangeLike(requested,true);
+            else if (fromHeart) Notify("Вход выполнен. Нажми на сердце нужного трека.");
+            StartPreload();
         }
         catch{Notify("Не удалось открыть вход в SoundCloud. Проверь WebView2.");}
         finally{Login.IsEnabled=true;}
@@ -432,8 +480,7 @@ public partial class MainWindow:Window
     void ArtChanged(object s,DependencyPropertyChangedEventArgs e){if(s is Image i)Picture(i,e.NewValue as SongItem);}
     void Picture(Image view,SongItem? item)
     {
-        view.Source=null;
-        if(item==null||item.Artwork.Length==0)return;
+        if(item==null||item.Artwork.Length==0) { view.Source=null; return; }
         try
         {
             if(!images.TryGetValue(item.Artwork,out var bmp))
@@ -441,10 +488,14 @@ public partial class MainWindow:Window
                 var image=new BitmapImage();
                 image.DownloadFailed+=(_,_)=>{};
                 image.DecodeFailed+=(_,_)=>{};
-                image.BeginInit();image.UriSource=new Uri(item.Artwork);image.DecodePixelWidth=96;image.EndInit();
+                image.BeginInit();
+                image.CacheOption=BitmapCacheOption.OnLoad;
+                image.UriSource=new Uri(item.Artwork);
+                image.DecodePixelWidth=96;
+                image.EndInit();
                 images[item.Artwork]=bmp=image;
             }
-            view.Source=bmp;
-        }catch{}
+            if (view.Source!=bmp) view.Source=bmp;
+        }catch{view.Source=null;}
     }
 }

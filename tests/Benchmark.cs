@@ -69,19 +69,31 @@ internal static class Benchmark
     {
         await Task.Delay(1700);
         var before = Snapshot();
+        long allocated = GC.GetTotalAllocatedBytes();
         var watch = Stopwatch.StartNew();
         await Task.Delay(5500);
+        double kbPerSecond = (GC.GetTotalAllocatedBytes() - allocated) / 1024d / watch.Elapsed.TotalSeconds;
         var after = Snapshot();
-        double cpu = after.Keys.Intersect(before.Keys).Sum(k => (after[k].Cpu - before[k].Cpu).TotalSeconds)
-            * 100 / watch.Elapsed.TotalSeconds / Environment.ProcessorCount;
-        Console.WriteLine($"{label}: private WS {after.Values.Sum(p => p.Memory):F1} MiB, " +
-            $"WebView2 {after.Count - 1} processes, CPU {cpu:F2}%");
+        double scale = 100 / watch.Elapsed.TotalSeconds / Environment.ProcessorCount;
+        double cpu = after.Keys.Intersect(before.Keys).Sum(k => (after[k].Cpu - before[k].Cpu).TotalSeconds) * scale;
+        double hostCpu = (after[Environment.ProcessId].Cpu - before[Environment.ProcessId].Cpu).TotalSeconds * scale;
+        double total = after.Values.Sum(p => p.Memory);
+        double web = total - after[Environment.ProcessId].Memory;
+        Console.WriteLine($"{label}: private WS {total:F1} MiB, CPU {cpu:F2}% " +
+            $"(WebView2 {after.Count - 1} processes, {web:F1} MiB, CPU {cpu-hostCpu:F2}%) host allocations {kbPerSecond:F0} KiB/s");
     }
 
     internal static async Task Run()
     {
-        var window = new MainWindow(true, Path.Combine(AppContext.BaseDirectory, "build", "bench-" + Guid.NewGuid()));
+        string folder = Path.Combine(AppContext.BaseDirectory, "build", "bench-" + Guid.NewGuid());
+        if (Environment.GetCommandLineArgs().Contains("--mono"))
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllLines(Path.Combine(folder,"appearance.txt"),["Mono","#F00012","0,50,46","50,50,66"]);
+        }
+        var window = new MainWindow(true, folder);
         window.Show();
+        Console.WriteLine($"Render tier {System.Windows.Media.RenderCapability.Tier >> 16}, {Environment.ProcessorCount} CPUs, grain {window.GrainSlider.Value}%");
         try
         {
             await Sample("Idle");
@@ -90,21 +102,49 @@ internal static class Benchmark
             await window.PlayItem(file, true);
             if (!window.IsRunning) throw new Exception("MP3 failed");
             await Sample("MP3");
+            if (Environment.GetCommandLineArgs().Contains("--local"))
+            {
+                window.PlayButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Sample("Paused");
+                window.WindowState=WindowState.Minimized;
+                await Sample("Minimized");
+                return;
+            }
+            var elapsed = Stopwatch.StartNew();
             window.Query.Text = "Flickermood";
             window.SearchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 160 && window.rows.Count == 0; i++) await Task.Delay(250);
+            Console.WriteLine($"Search: {window.rows.Count} rows in {elapsed.Elapsed.TotalSeconds:F2}s");
             var track = window.rows.First(t => t.Link == "https://soundcloud.com/forss/flickermood");
             Snapshot();
+            elapsed.Restart();
             await window.PlayItem(track, true);
             for (int i = 0; i < 120 && window.widget.Position < 1; i++) await Task.Delay(250);
+            if (!window.widget.Playing || window.widget.Position < 1)
+                throw new Exception($"No playback after {elapsed.Elapsed.TotalSeconds:F2}s, ready={window.widget.Loaded}, playing={window.widget.Playing}");
+            Console.WriteLine($"Playback reached 1s in {elapsed.Elapsed.TotalSeconds:F2}s");
             double position = window.widget.Position;
             await Sample("SoundCloud");
             if (!window.widget.Playing || window.widget.Position <= position) throw new Exception("Stream stalled");
+            await window.ShowTab("Home");
+            position = window.widget.Position;
+            await Sample("SoundCloud visualizers");
+            if (!window.widget.Playing || window.widget.Position <= position) throw new Exception("Dashboard stream stalled");
+            if (window.Spectrum.Frames<10) throw new Exception("Missing live spectrum");
             window.WindowState = WindowState.Minimized;
             position = window.widget.Position;
             await Sample("SoundCloud minimized");
             if (!window.widget.Playing || window.widget.Position <= position) throw new Exception("Minimized stream stalled");
             window.WindowState = WindowState.Normal;
+            position = window.widget.Position;
+            await Sample("SoundCloud restored");
+            if (!window.widget.Playing || window.widget.Position <= position) throw new Exception("Restored stream stalled");
+            window.SetCovered(true);
+            position=window.widget.Position;
+            await Sample("SoundCloud covered");
+            if (window.Sampling || window.widget.Position<=position || window.GrainOffset.HasAnimatedProperties)
+                throw new Exception("Covered player must keep playing without effects");
+            window.SetCovered(false);
             await window.ShowTab("Files");
             await window.PlayItem(file, true);
             await Sample("Back to MP3");

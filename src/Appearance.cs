@@ -10,22 +10,18 @@ namespace NaPovtore;
 
 public partial class MainWindow
 {
-    bool eva = true;
-    readonly DispatcherTimer frame = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(65) };
+    // Sample alongside WPF composition. Background-priority work can be
+    // starved while several windows are rendering or after a restore.
+    readonly DispatcherTimer frame = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
     readonly DispatcherTimer wallClock = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
     bool showLocalTime;
-    bool Motion => eva && SystemParameters.ClientAreaAnimation && WindowState != WindowState.Minimized && !closed;
+    bool Motion => eva && SystemParameters.ClientAreaAnimation && !VisualsSuspended && !closed;
     Brush Paint(string key) => (Brush)FindResource(key);
-    string SettingsFile => Path.Combine(folder, "appearance.txt");
 
     void InitializeAppearance()
     {
-        try
-        {
-            var settings = File.ReadAllLines(SettingsFile);
-            eva = settings.FirstOrDefault() != "Classic";
-        }
-        catch (Exception ex) when (StorageError(ex)) { }
+        ReadAppearance();
+        widget.MeterFrame = bands => Spectrum.Accept(bands);
         frame.Tick += (_, _) => RenderScopes();
         wallClock.Tick += (_, _) => UpdateClockFace();
         Closed += (_, _) => { frame.Stop(); wallClock.Stop(); UpdateMotion(); };
@@ -52,56 +48,8 @@ public partial class MainWindow
         LoadPalette();
     }
 
-    void LoadPalette()
+    void RefreshTheme()
     {
-        string name = eva ? "EvaOriginal" : "Classic";
-        var palette = new ResourceDictionary
-        {
-            Source = new Uri($"/Vpadlu;component/Themes/{name}.xaml", UriKind.Relative)
-        };
-        var dictionaries = Resources.MergedDictionaries;
-        if (dictionaries.Count == 0) dictionaries.Add(palette);
-        else dictionaries[0] = palette;
-        MenuWidth.Width = new GridLength(eva ? 88 : 206);
-        EvaCheck.Visibility = eva ? Visibility.Visible : Visibility.Hidden;
-        ClassicCheck.Visibility = eva ? Visibility.Hidden : Visibility.Visible;
-        AccentLine.Visibility = eva ? Visibility.Visible : Visibility.Collapsed;
-        SetInstrument(null);
-        UpdateMotion();
-    }
-
-    void SaveAppearance()
-    {
-        try
-        {
-            Directory.CreateDirectory(folder);
-            File.WriteAllText(SettingsFile, eva ? "EvaOriginal" : "Classic");
-        }
-        catch (Exception ex) when (StorageError(ex)) { Notify("Не удалось сохранить оформление."); }
-    }
-
-    void ToggleThemePicker(object sender, RoutedEventArgs e)
-    {
-        if (ThemePicker.IsVisible) { HideThemes(); return; }
-        ThemePicker.Visibility = Visibility.Visible;
-        (eva ? EvaTheme : ClassicTheme).Focus();
-        Reveal(ThemePicker);
-    }
-
-    void HideThemes()
-    {
-        ThemePicker.Visibility = Visibility.Collapsed;
-        ThemeButton.Focus();
-    }
-
-    void DismissThemePicker(object sender, MouseButtonEventArgs e) { e.Handled = true; HideThemes(); }
-
-    void SelectTheme(object sender, RoutedEventArgs e)
-    {
-        eva = (string)((Button)sender).Tag == "EvaOriginal";
-        HideThemes();
-        LoadPalette();
-        SaveAppearance();
         SetNav();
         if (tab != "Home") TitleText.Text=detailTitle ?? Label(tab);
         EmptyTitle.Text=Local(EmptyTitle.Text);
@@ -115,13 +63,12 @@ public partial class MainWindow
         if (tab=="Wave" && InWave) WaveRows();
         UpdateButtons();
         ConfigureVolume(Volume.Limit > 100);
-        Percent.Foreground = Paint(Volume.Percent > 100 ? "Accent" : "ButtonText");
+        RefreshVolumeColor();
     }
 
     void AdaptMonitor()
     {
         if (MonitorSpace == null) return;
-        SideScale.ScaleX=SideScale.ScaleY=eva ? Math.Clamp((Root.ActualHeight-174)/394, .75, 1) : 1;
         MonitorSpace.Visibility = eva && tab!="Home" && Root.ActualWidth>=867 ? Visibility.Visible : Visibility.Collapsed;
         UpdateMotion();
     }
@@ -141,9 +88,67 @@ public partial class MainWindow
         var following = queue.Skip(position+1).Where(t=>wave==null || !wave.Mix.Unavailable.Contains(t.Link)).Take(count).ToArray();
         if (Upcoming.ItemsSource is SongItem[] existing && existing.SequenceEqual(following)) return;
         Upcoming.ItemsSource = following;
-        Upcoming.Visibility = following.Length>0 ? Visibility.Visible : Visibility.Collapsed;
-        SourcePaths.Visibility = following.Length>0 ? Visibility.Collapsed : Visibility.Visible;
-        SourceTitle.Text = following.Length>0 ? "次曲" : "音源選択";
+        ToggleUpcoming.Visibility=following.Length>0 ? Visibility.Visible : Visibility.Collapsed;
+        if (following.Length==0) ShowUpcoming(false);
+    }
+
+    void ToggleSource(object sender,RoutedEventArgs e) => ShowUpcoming(Upcoming.Visibility!=Visibility.Visible);
+
+    void ResizeSourcePanel(object sender,SizeChangedEventArgs e)
+    {
+        var (w,h)=(e.NewSize.Width,e.NewSize.Height);
+        bool compact=h<163 || w<330;
+        SourceHeader.Height=new GridLength(compact ? 26 : 32);
+        SourceTitle.FontSize=w<280 ? 12 : 14;
+        RandomNote.Visibility=DailyNote.Visibility=WeeklyNote.Visibility=compact ? Visibility.Collapsed : Visibility.Visible;
+        LikesLabel.FontSize=compact ? 23 : 19;
+        DailySource.FontSize=WeeklySource.FontSize=compact ? 24 : 22;
+        bool wide=compact && w>2.25*(h-35);
+        SourcePaths.Stretch=wide ? Stretch.Fill : Stretch.Uniform;
+        SourcePaths.MaxWidth=wide ? Math.Max(1,3.05*(h-35)) : double.PositiveInfinity;
+    }
+
+    void ShowUpcoming(bool show)
+    {
+        Upcoming.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
+        SourcePaths.Visibility=show ? Visibility.Collapsed : Visibility.Visible;
+        SourceTitle.SetResourceReference(TextBlock.TextProperty,show ? "Next" : "Add");
+        ToggleUpcoming.SetResourceReference(Button.ContentProperty,show ? "Add" : "Next");
+    }
+
+    async void RandomTrack(object sender,RoutedEventArgs e)
+    {
+        if (InWave) { await MoveWave(1); return; }
+        await ShowTab("Wave",true);
+        if (!closed && tab=="Wave" && InWave) await ShowTab("Home");
+    }
+
+    bool routing;
+    void SourceVisibility(object sender,DependencyPropertyChangedEventArgs e) => UpdateRoutes();
+    void UpdateRoutes()
+    {
+        if (SourcePaths==null || PulseRight==null) return;
+        bool run=Motion && SourcePaths.IsVisible && !LyricPage.IsVisible;
+        if (run==routing && PulseTop.RenderTransform is TranslateTransform) return;
+        routing=run;
+        void Flow(FrameworkElement square,double x,double y,double dx,double dy,double seconds)
+        {
+            var move=new TranslateTransform(x-4.5,y-4.5);
+            square.RenderTransform=move;
+            if (!run) return;
+            var duration=TimeSpan.FromSeconds(seconds);
+            void Travel(DependencyProperty property,double start,double end)
+            {
+                var cycle=new DoubleAnimation(start-4.5,end-4.5,duration) { RepeatBehavior=RepeatBehavior.Forever };
+                Timeline.SetDesiredFrameRate(cycle,24);
+                move.BeginAnimation(property,cycle);
+            }
+            if(x!=dx) Travel(TranslateTransform.XProperty,x,dx);
+            Travel(TranslateTransform.YProperty,y,dy);
+        }
+        Flow(PulseTop,228,72,228,111,1.08);
+        Flow(PulseLeft,133,156,212,125,1.58);
+        Flow(PulseRight,323,156,244,125,1.58);
     }
 
     void ChooseClock(object sender,RoutedEventArgs e)
@@ -162,7 +167,7 @@ public partial class MainWindow
     bool WallTime => showLocalTime || Seconds <= 0;
     void UpdateClockFace()
     {
-        if (!eva || (!ShowSmall && !BigClock.IsVisible) || WindowState == WindowState.Minimized) return;
+        if (!eva || (!ShowSmall && !BigClock.IsVisible) || VisualsSuspended || LyricPage.IsVisible) return;
         int a,b,c;
         if (WallTime)
         {
@@ -171,9 +176,9 @@ public partial class MainWindow
         }
         else
         {
-            double left = Math.Max(0, Seconds - Clock);
-            int seconds = (int)left;
-            (a,b,c) = seconds>=3600 ? (seconds/3600,seconds/60%60,seconds%60) : (seconds/60,seconds%60,(int)(left*100)%100);
+            double elapsed = ended ? Seconds : Math.Clamp(Clock,0,Seconds);
+            int seconds = (int)elapsed;
+            (a,b,c) = seconds>=3600 ? (seconds/3600,seconds/60%60,seconds%60) : (seconds/60,seconds%60,(int)(elapsed*100)%100);
         }
         if (ShowSmall) Digital.SetDigits(a,b,c);
         if (BigClock.IsVisible) BigClock.SetDigits(a,b,c);
@@ -198,7 +203,7 @@ public partial class MainWindow
         LevelPanel.Visibility = HistoryPanel.Visibility = SourcePanel.Visibility =
             mode.HasValue ? Visibility.Collapsed : Visibility.Visible;
         FullScope.Mode = mode ?? 0;
-        ScopeTitle.Text = mode switch { 1 => "出力強度", 2 => "位相偏差履歴", _ => "同調波形" };
+        ScopeTitle.Text = mode switch { 1 => "出力強度", 2 => "周波数履歴", _ => "同調波形" };
         PhaseMode.ToolTip = mode.HasValue ? "一覧に戻る" : "拡大";
         UpdateMotion();
         Reveal(PhasePanel);
@@ -217,13 +222,7 @@ public partial class MainWindow
     void UpdateDashboard()
     {
         Title=current == null ? Brand : current.Name+" — "+Brand;
-        PlaybackState.Text = loading ? Local("Загрузка…") : running ? Local("Играет") :
-            current == null ? Local("Ожидание") : ended ? Local("Завершено") : Local("Пауза");
-        PlaybackState.Foreground = Paint(running ? "Positive" : "Accent");
         CurrentOrigin.Text = current?.Origin ?? (eva ? "音源未選択" : "Нет источника");
-        SourceCode.Text = current == null ? "—" : current.FilePath == null ? "SC" : current.Origin;
-        int position = current==null ? -1 : queue.IndexOf(current);
-        QueuePosition.Text = $"{position+1:D2} / {queue.Count:D2}";
         UpdateUpcoming();
         if (Motion && current != null && !string.Equals(current.Name,DashboardTitle.Text,StringComparison.Ordinal))
         {
@@ -248,37 +247,102 @@ public partial class MainWindow
     bool ShowSmall => Digital.IsVisible;
     void UpdateMotion()
     {
-        foreach (var panel in new[]{ FullScope, LargeScope, Traces, Meters })
-            panel.Animate(Motion && IsVisible && panel.IsVisible,running);
-        if (!eva || closed) { frame.Stop(); wallClock.Stop(); return; }
-        wallClock.IsEnabled = WallTime && (ShowSmall || BigClock.IsVisible) && WindowState != WindowState.Minimized;
-        ClockLabel.Text = WallTime ? "現在時刻" : "残時間";
-        TimeLeft.IsEnabled = Seconds>0;
-        foreach (var b in new[]{ LocalTime,TimeLeft })
+        UpdateGrainMotion();
+        UpdateRoutes();
+        UpdateAnalysis();
+        if (!eva || closed) { wallClock.Stop(); return; }
+        wallClock.IsEnabled = WallTime && (ShowSmall || BigClock.IsVisible) && !VisualsSuspended && !LyricPage.IsVisible;
+        ClockLabel.Text = WallTime ? "現在時刻" : "経過時間";
+        TrackTime.IsEnabled = Seconds>0;
+        foreach (var b in new[]{ LocalTime,TrackTime })
         {
             bool activeMode = (b==LocalTime) == WallTime;
-            b.BorderBrush = Paint("Alert");
-            b.Foreground = Paint(activeMode ? "PlayInk" : "Alert");
-            b.Background = activeMode ? Paint("Alert") : Brushes.Transparent;
+            b.BorderBrush = Paint(modern && !activeMode ? "Line" : "Alert");
+            b.Foreground = Paint(modern ? (activeMode ? "ClockText" : "Quiet") : (activeMode ? "PlayInk" : "Alert"));
+            b.Background = activeMode && !modern ? Paint("Alert") : Brushes.Transparent;
         }
         UpdateClockFace();
-        bool active = Motion && IsVisible && FullScope.IsVisible && (running || expanded!=0);
-        var interval = TimeSpan.FromMilliseconds(running ? 65 : 130);
-        if (frame.Interval != interval) frame.Interval=interval;
-        if (frame.IsEnabled != active) frame.IsEnabled = active;
-        if (active) RenderScopes();
+    }
+
+    internal MusicSpectrum Spectrum { get; } = new();
+    int spectrumTrack=-1;
+    int fadeVersion;
+    internal bool Sampling => source?.Tap!=null || widget.MeterEnabled;
+
+    bool CanDisplay => !closed && IsVisible && !VisualsSuspended &&
+        SystemParameters.ClientAreaAnimation && (EqOverlay.IsVisible ? current?.FilePath==null : !LyricPage.IsVisible && (FullScope.IsVisible || LargeScope.IsVisible));
+
+    void UpdateAnalysis()
+    {
+        if (spectrumTrack!=turn)
+        {
+            Spectrum.Reset();
+            spectrumTrack=turn;
+        }
+        bool visible = CanDisplay;
+        bool wasSampling = Sampling;
+        bool listen = visible && running && !loading && current!=null;
+        if (source!=null)
+        {
+            if (listen) source.Tap ??= new LocalSpectrum(source.WaveFormat.SampleRate,source.WaveFormat.Channels);
+            else source.Tap = null;
+        }
+        widget.Meter(listen && current?.FilePath==null);
+        if (!visible)
+        {
+            frame.Stop();
+            Spectrum.Reset();
+        }
+        else
+        {
+            bool fading = !running && Spectrum.Energy>0;
+            if (listen) fadeVersion++;
+            else if (fading && wasSampling) _=FinishFade(++fadeVersion);
+            frame.IsEnabled = listen || fading;
+        }
+        int fps=running ? 60 : 24;
+        FullScope.Animate(visible && !EqOverlay.IsVisible && FullScope.IsVisible && (listen || current==null),fps);
+        LargeScope.Animate(visible && !EqOverlay.IsVisible && LargeScope.IsVisible && (listen || current==null),fps);
+        if (visible) DrawSpectrum();
+    }
+
+    async Task FinishFade(int version)
+    {
+        // A busy dispatcher can defer the low-priority meter timer. Settle the
+        // last frame at normal priority, leaving the history intact.
+        await Task.Delay(540);
+        if (closed || running || version!=fadeVersion || !CanDisplay || Spectrum.Energy==0) return;
+        Spectrum.Silence();
+        frame.Stop();
+        DrawSpectrum();
     }
 
     void RenderScopes()
     {
-        if (!Motion) { UpdateMotion(); return; }
-        // Slow meters when idle. A paused track settles at the baseline.
-        double energy = current==null || loading ? .92 : !running || Volume.Percent==0 ? 0 :
-            Math.Clamp(.55+.16*Math.Log10(Volume.Percent+1),.55,1);
-        if (FullScope.IsVisible) FullScope.Advance(energy);
+        if (!CanDisplay) { UpdateMotion(); return; }
+        widget.RequestSpectrum();
+        source?.Tap?.Poll(Spectrum);
+        Spectrum.Advance(running);
         if (!WallTime && running) UpdateClockFace();
-        if (Meters.IsVisible) Meters.Advance(energy);
-        if (Traces.IsVisible) Traces.Advance();
+        DrawSpectrum();
+        if (!running && Spectrum.Energy==0) frame.Stop();
+    }
+
+    void DrawSpectrum()
+    {
+        if (EqOverlay.IsVisible)
+        {
+            EqMeter.Show(current?.FilePath==null ? Spectrum : null);
+            return;
+        }
+        MusicSpectrum? signal = current==null ? null : Spectrum;
+        if (FullScope.IsVisible) FullScope.Advance(signal);
+        if (LargeScope.IsVisible) LargeScope.Advance(signal);
+        if (Meters.IsVisible) Meters.Advance(signal);
+        if (Traces.IsVisible) Traces.Advance(signal);
+        // Only small accents pulse. Keep track names and controls stationary.
+        BeatAlarm.Opacity = signal==null ? 1 : .68+.32*Spectrum.Beat;
+        AccentLine.Opacity = .65+.35*Spectrum.Beat;
     }
 
     void Reveal(UIElement element)

@@ -86,11 +86,10 @@ internal sealed partial class Library : IDisposable
 {
     readonly Grid host;
     readonly string folder;
-    internal string BasePath=>folder;
     CoreWebView2Controller? page;
     CoreWebView2? core;
     Task<CoreWebView2Environment>? environment;
-    readonly DispatcherTimer idle = new() { Interval = TimeSpan.FromSeconds(10) };
+    readonly DispatcherTimer idle = new() { Interval = TimeSpan.FromSeconds(5) };
     bool closed;
     internal bool IsLoggedIn {get;private set;}
     internal string? Account {get;private set;}
@@ -104,8 +103,21 @@ internal sealed partial class Library : IDisposable
     internal Task<CoreWebView2Environment> BrowserEnvironment()
     {
         if(environment==null || environment.IsFaulted)
-            environment=CoreWebView2Environment.CreateAsync(userDataFolder:Path.Combine(folder,"Site"));
+            environment=CoreWebView2Environment.CreateAsync(userDataFolder:Path.Combine(folder,"Site"),
+                options:new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required"));
         return environment;
+    }
+    // Start the runtime while the user types. No page or request until Enter.
+    internal async Task PrepareSearch()
+    {
+        if (closed || environment != null && !environment.IsFaulted) return;
+        try
+        {
+            var warmup = BrowserEnvironment();
+            await warmup;
+            if (!closed && environment == warmup && mutex.CurrentCount != 0) idle.Start();
+        }
+        catch (Exception) { /* Navigation retries with the normal error UI. */ }
     }
     internal static void Limit(CoreWebView2 view)
     {
@@ -125,6 +137,7 @@ internal sealed partial class Library : IDisposable
     {
         mutex.Release();
         if (closed) return;
+        if (page != null) page.IsVisible = false;
         idle.Stop();
         idle.Start();
     }
@@ -146,7 +159,7 @@ internal sealed partial class Library : IDisposable
         old?.Close();
     }
 
-    async Task Navigate(string route,CancellationToken cancel)
+    async Task Navigate(string route,CancellationToken cancel, bool list = false)
     {
         string target=Links.Origin+route;
         if(!route.StartsWith('/')||!Links.Trusted(target)) throw new FormatException();
@@ -159,22 +172,34 @@ internal sealed partial class Library : IDisposable
             if(closed || cancel.IsCancellationRequested) { created.Close(); throw new OperationCanceledException(); }
             page=created;
             page.Bounds=new System.Drawing.Rectangle(-1450,-2800,1240,2500);
-            page.IsVisible=true;
             core=page.CoreWebView2;
             core.IsMuted=true;
             Limit(core);
         }
         cancel.ThrowIfCancellationRequested();
+        page!.IsVisible=true;
         LastRoute=null;
         var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ulong? navigation=null;
+        void Start(object? _,CoreWebView2NavigationStartingEventArgs a)
+        {
+            if (!a.IsRedirected) navigation=a.NavigationId;
+        }
+        void DocumentReady(object? _,CoreWebView2DOMContentLoadedEventArgs a)
+        {
+            // Lists can be ready long before cover art and other page resources.
+            if (navigation==a.NavigationId) ready.TrySetResult();
+        }
         void Complete(object? _,CoreWebView2NavigationCompletedEventArgs a)
         {
-            if(a.WebErrorStatus==CoreWebView2WebErrorStatus.OperationCanceled) return;
+            if(navigation!=a.NavigationId || a.WebErrorStatus==CoreWebView2WebErrorStatus.OperationCanceled) return;
             if(a.HttpStatusCode==404) ready.TrySetException(new InvalidDataException("SoundCloud не нашёл эту страницу. Проверь адрес профиля или выбери другую подборку."));
             else if(a.IsSuccess || a.HttpStatusCode==401) ready.TrySetResult();
             else ready.TrySetException(new IOException("SoundCloud не отвечает. Проверь подключение и повтори попытку."));
         }
         var view = core;
+        view.NavigationStarting+=Start;
+        if (list) view.DOMContentLoaded+=DocumentReady;
         view.NavigationCompleted+=Complete;
         try
         {
@@ -182,7 +207,15 @@ internal sealed partial class Library : IDisposable
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(24),cancel);
             LastRoute=route;
         }
-        finally { if (core == view) view.NavigationCompleted-=Complete; }
+        finally
+        {
+            if (core == view)
+            {
+                view.NavigationStarting-=Start;
+                if (list) view.DOMContentLoaded-=DocumentReady;
+                view.NavigationCompleted-=Complete;
+            }
+        }
     }
     // Only read the public links of the active collection. Never access form fields, tokens or local storage.
     internal async Task<string?> Discover(CancellationToken token)
@@ -234,27 +267,48 @@ internal sealed partial class Library : IDisposable
         {
             if(!more || core == null || LastRoute!=route)
             {
-                try { await Navigate(route,token); }
+                try { await Navigate(route,token,list:true); }
                 catch (IOException) when (!token.IsCancellationRequested)
                 {
                     await Task.Delay(500,token);
-                    await Navigate(route,token);
+                    await Navigate(route,token,list:true);
                 }
             }
-            else await core.ExecuteScriptAsync(ScrollDown);
+            else
+            {
+                page!.IsVisible=true;
+                await core.ExecuteScriptAsync(ScrollDown);
+            }
             var list=new List<SongItem>();
+            string? snapshot=null;
             int last=-1,steady=0;
             var js=ReadList.Replace("EXPECTED",JsonSerializer.Serialize(Uri.UnescapeDataString(route.Split('?')[0])))
                 .Replace("MODE",JsonSerializer.Serialize(mode));
             int limit = mode=="detail" ? 34 : 24;
             for(int step=0;step<limit;step++)
             {
-                await Task.Delay(step==0?280:245,token);
+                if (step!=0 || more) await Task.Delay(steady==0 ? 240 : 180,token);
                 if(core!.Source.StartsWith(Links.Origin+"/signin")) throw new UnauthorizedAccessException();
                 string raw=await core.ExecuteScriptAsync(js);
                 token.ThrowIfCancellationRequested();
-                var items=JsonSerializer.Deserialize<List<SongItem>>(raw)??new();
-                list=items.Where(item=>Links.Trusted(item.Link)&&!string.IsNullOrWhiteSpace(item.Name)).DistinctBy(x=>x.Link).ToList();
+                if (raw=="false") break;
+                if (raw=="null")
+                {
+                    // Still loading on a slow connection. Keep the normal read
+                    // budget after load, bounded even if a resource never ends.
+                    limit=Math.Min(100,limit+1);
+                    continue;
+                }
+                // A stable list is sampled multiple times before a read completes.
+                // Parse/validate the page only when the actual metadata changes.
+                if (raw!=snapshot)
+                {
+                    snapshot=raw;
+                    var items=JsonSerializer.Deserialize<List<SongItem>>(raw)??new();
+                    var seen=new HashSet<string>();
+                    items.RemoveAll(item=>!Links.Trusted(item.Link) || string.IsNullOrWhiteSpace(item.Name) || !seen.Add(item.Link));
+                    list=items;
+                }
                 // A cold page starts at the top. Scroll through previously
                 // loaded rows before deciding that there is no next page.
                 if (more && list.Count > 0 && list.Count <= knownCount && list.Count > last)
@@ -263,7 +317,7 @@ internal sealed partial class Library : IDisposable
                     limit = Math.Max(limit, Math.Min(120, step + 16));
                 }
                 if(list.Count>0 && list.Count==last) steady++; else steady=0;
-                if(steady>=(more?6:3)&& (list.Any(v=>v.Artwork.Length>0) || steady>7))break;
+                if(steady>=(more?8:mode=="search"?2:4)&& (list.Any(v=>v.Artwork.Length>0) || steady>9))break;
                 last=list.Count;
             }
             foreach(var item in list)
@@ -309,7 +363,9 @@ internal sealed partial class Library : IDisposable
                 const text=words(a)||a.title;if(text && text.length<250) rows.push({Name:text,Artist:path.split('/')[1],Link:a.origin+path,Artwork:'',IsPlaylist:album});
             }
         }
-        return rows;
+        if (!rows.length && details && document.title.startsWith("Something went wrong") &&
+            /we can[’']t find that playlist/i.test(document.body.innerText)) return false;
+        return !rows.length && document.readyState!=='complete' ? null : rows;
     })()
     """;
 

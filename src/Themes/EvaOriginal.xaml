@@ -21,7 +21,7 @@
     <SolidColorBrush x:Key="Selected" Color="#2A130A"/>
     <SolidColorBrush x:Key="OnHover" Color="#1C100B"/>
     <SolidColorBrush x:Key="Pressed" Color="#4E230B"/>
-    <SolidColorBrush x:Key="Liked" Color="#FE352D"/>
+    <SolidColorBrush x:Key="Liked" Color="#FF5500"/>
     <SolidColorBrush x:Key="Positive" Color="#5EE39B"/>
     <SolidColorBrush x:Key="Alert" Color="#FF4431"/>
     <SolidColorBrush x:Key="Status" Color="#FFC6A4"/>
@@ -38,8 +38,32 @@
     <FontFamily x:Key="DisplayFace">pack://application:,,,/Vpadlu;component/Fonts/#Barlow Condensed, pack://application:,,,/Vpadlu;component/Fonts/#Shippori Mincho B1, Yu Gothic, Segoe UI</FontFamily>
     <FontFamily x:Key="InterfaceFace">pack://application:,,,/Vpadlu;component/Fonts/#Shippori Mincho B1, Yu Gothic, Segoe UI</FontFamily>
     <FontFamily x:Key="DataFace">pack://application:,,,/Vpadlu;component/Fonts/#Share Tech Mono, pack://application:,,,/Vpadlu;component/Fonts/#Shippori Mincho B1, Yu Gothic, Segoe UI</FontFamily>
-    <Visibility x:Key="EvaOnly">Visible</Visibility>
-    <Visibility x:Key="ClassicOnly">Collapsed</Visibility>
+    <SolidColorBrush x:Key="HubBase" Color="#100804"/>
+    <SolidColorBrush x:Key="RouteDark" Color="#492609"/>
+    <SolidColorBrush x:Key="ClockEdge" Color="#732017"/>
+    <SolidColorBrush x:Key="ClockWell" Color="#080405"/>
+    <SolidColorBrush x:Key="ClockPanel" Color="#090404"/>
+    <SolidColorBrush x:Key="ClockFrame" Color="#F02619"/>
+    <SolidColorBrush x:Key="ClockText" Color="#FF3927"/>
+    <SolidColorBrush x:Key="LevelInk" Color="#F2281A"/>
+    <SolidColorBrush x:Key="SourceInk" Color="#07140F"/>
+    <SolidColorBrush x:Key="SourceFill" Color="#60E19D"/>
+    <SolidColorBrush x:Key="SourceEdge" Color="#F28C22"/>
+    <SolidColorBrush x:Key="SourceActive" Color="#FFB322"/>
+    <SolidColorBrush x:Key="SourceActiveInk" Color="#170C02"/>
+    <SolidColorBrush x:Key="SourcePress" Color="#FF5726"/>
+    <SolidColorBrush x:Key="RouteEdge" Color="#F38B21"/>
+    <SolidColorBrush x:Key="Packet" Color="#65F1AA"/>
+    <SolidColorBrush x:Key="HubText" Color="#F78F28"/>
+    <SolidColorBrush x:Key="SeriesMid" Color="#FD4A92"/>
+    <SolidColorBrush x:Key="SeriesEnd" Color="#4788FF"/>
+    <SolidColorBrush x:Key="AccentRule" Color="#B6F08724"/>
+    <SolidColorBrush x:Key="ClockDigits" Color="#FF2A1A"/>
+    <SolidColorBrush x:Key="ClockDim" Color="#250C0A"/>
+    <FontFamily x:Key="InstrumentFace">pack://application:,,,/Vpadlu;component/Fonts/#League Gothic, Arial Narrow</FontFamily>
+    <sys:Double x:Key="InstrumentSize">27</sys:Double>
+    <sys:Double x:Key="SourceSize">22</sys:Double>
+    <SolidColorBrush x:Key="LogoInk" Color="#FF3826"/>
     <Thickness x:Key="Outline">1</Thickness>
     <Thickness x:Key="RowLine">0,0,0,1</Thickness>
     <CornerRadius x:Key="PanelRadius">0</CornerRadius>
@@ -61,10 +85,9 @@
     <sys:String x:Key="DailyText">本日新着</sys:String>
     <sys:String x:Key="NowText">音楽再生</sys:String>
     <sys:String x:Key="FindTrackText">楽曲検索</sys:String>
-    <sys:String x:Key="ClockTip">現在時刻・残り時間を切り替え</sys:String>
+    <sys:String x:Key="ClockTip">現在時刻・経過時間を切り替え</sys:String>
     <sys:String x:Key="AccountText">利用者設定</sys:String>
     <sys:String x:Key="EvaName">初号機</sys:String>
-    <sys:String x:Key="ClassicName">標準</sys:String>
     <sys:String x:Key="AddLike">お気に入りに追加</sys:String>
     <sys:String x:Key="RemoveLike">お気に入りから削除</sys:String>
     <sys:String x:Key="CloudLikes">サウンドクラウドの曲のみ</sys:String>
@@ -99,4 +122,8 @@
     <sys:String x:Key="Close">閉じる</sys:String>
     <sys:String x:Key="ThemeTitle">外観選択</sys:String>
     <sys:String x:Key="Format">MP3・WAV</sys:String>
+    <sys:String x:Key="SpeedText">再生速度</sys:String>
+    <sys:String x:Key="MinimizeTip">最小化</sys:String>
+    <sys:String x:Key="MaximizeTip">最大化</sys:String>
+    <sys:String x:Key="RestoreTip">元に戻す</sys:String>
 </ResourceDictionary>

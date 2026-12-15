@@ -170,7 +170,18 @@ public partial class MainWindow
 
     async Task WaveLikes(WaveSession session, string address, CancellationToken token)
     {
-        if (cache.TryGetValue(address, out var saved)) session.Mix.AddRoots(saved);
+        if (cache.TryGetValue(address, out var saved))
+        {
+            session.Mix.AddRoots(saved);
+            session.KnownLikes.UnionWith(saved.Select(song=>song.Link));
+            // Reuse a freshly loaded first page. Keep a reader only for the
+            // subsequent exclusions, without opening another browser yet.
+            if (saved.Count!=0 && IsFresh(address))
+            {
+                if (saved.Count>=10) session.LikesReader=new Library(Root,folder);
+                return;
+            }
+        }
         var page = session.LikesReader = new Library(Root,folder);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(35));
@@ -180,7 +191,12 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             session.Mix.AddRoots(list);
             session.KnownLikes.UnionWith(list.Select(x=>x.Link));
-            if (list.Count > 0 && saved == null) cache[address] = list;
+            if (list.Count > 0 && saved == null)
+            {
+                if (signedIn) ApplyLikes(list,true);
+                cache[address]=list;
+                MarkFresh(address);
+            }
             if (list.Count >= 10) return;
         }
         catch (Exception) when (!token.IsCancellationRequested) { session.LikesUnavailable = true; }
@@ -193,7 +209,8 @@ public partial class MainWindow
     async Task ExtendExclusions(WaveSession session)
     {
         var page = session.LikesReader;
-        if (page?.LastRoute is not string address || session.CheckingLikes) return;
+        if (page==null || session.CheckingLikes || handle==null) return;
+        string address=page.LastRoute ?? CollectionRoute("Likes");
         session.CheckingLikes = true;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(session.Stop.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));

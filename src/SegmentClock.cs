@@ -17,16 +17,32 @@ public sealed class SegmentClock : FrameworkElement
         Geometry.Parse("M1,1 L0,3 V16 L2,18 4.2,16 V5 Z"),
         Geometry.Parse("M3,18.5 L5.3,16 H15.7 L18,18.5 15.7,21 H5.3 Z")
     ];
-    static readonly Brush Lit = new SolidColorBrush(Color.FromRgb(255,42,26));
-    static readonly Brush Dim = new SolidColorBrush(Color.FromRgb(37,12,10));
+    Brush Lit = new SolidColorBrush(Color.FromRgb(255,42,26));
+    Brush Dim = new SolidColorBrush(Color.FromRgb(37,12,10));
     static readonly double[] Offsets = [0,25,59,84,116,136];
     readonly DrawingGroup[] digits = new DrawingGroup[6];
+    readonly DrawingGroup?[] glyphs = new DrawingGroup[10];
+    TerminalFx.Bloom? bloom;
+    internal bool HasBloom => bloom!=null;
     int last = -1;
+    internal int Digits => last;
 
     public SegmentClock()
     {
         for (int i=0;i<6;i++) digits[i] = new DrawingGroup();
         SetDigits(0,0,0);
+    }
+
+    internal void SetInk(Brush lit,Brush dim,TerminalFx.Bloom? glow)
+    {
+        bloom=glow;
+        Lit=lit;
+        Dim=dim;
+        Array.Clear(glyphs);
+        int value=last;
+        last=-1;
+        SetDigits(value/10000,value/100%100,value%100);
+        InvalidateVisual();
     }
 
     internal void SetDigits(int a, int b, int c)
@@ -39,13 +55,37 @@ public sealed class SegmentClock : FrameworkElement
         {
             if (previous < 0 || value%10 != previous%10)
             {
-                using var dc = digits[i].Open();
-                int mask = Masks[value%10];
-                for (int j=0;j<7;j++) dc.DrawGeometry((mask & (1<<j)) != 0 ? Lit : Dim, null, Segments[j]);
+                var glyph=glyphs[value%10] ??= MakeDigit(Masks[value%10]);
+                var slot=digits[i].Children;
+                if (slot.Count==0) slot.Add(glyph);
+                else slot[0]=glyph;
             }
             value /= 10;
             if (previous >= 0) previous /= 10;
         }
+    }
+
+    // Reuse the ten immutable segment/glow drawings across every position.
+    DrawingGroup MakeDigit(int mask)
+    {
+        var glyph=new DrawingGroup();
+        using (var dc=glyph.Open())
+        {
+            if (bloom!=null) DrawBloomDigit(dc,mask,bloom);
+            else for (int j=0;j<7;j++) dc.DrawGeometry((mask & (1<<j))!=0 ? Lit : Dim,null,Segments[j]);
+        }
+        glyph.Freeze();
+        return glyph;
+    }
+
+    void DrawBloomDigit(DrawingContext dc,int mask,TerminalFx.Bloom light)
+    {
+        for (int j=0;j<7;j++)
+            if ((mask & (1<<j))==0) dc.DrawGeometry(Dim,null,Segments[j]);
+        for (int j=0;j<7;j++)
+            if ((mask & (1<<j))!=0) light.Segment(dc,j,Segments[j].Bounds);
+        for (int j=0;j<7;j++)
+            if ((mask & (1<<j))!=0) dc.DrawGeometry(Lit,null,Segments[j]);
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -62,7 +102,10 @@ public sealed class SegmentClock : FrameworkElement
             dc.Pop();
         }
         foreach (var (x,y,r) in new[]{ (52.5,11.0,2.0), (52.5,26.0,2.0), (110.0,16.0,1.6), (110.0,28.0,1.6) })
+        {
+            bloom?.Dot(dc,x,y,r);
             dc.DrawEllipse(Lit,null,new Point(x,y),r,r);
+        }
         dc.Pop();
     }
 }

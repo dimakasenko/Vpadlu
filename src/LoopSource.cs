@@ -1,5 +1,7 @@
 using System.IO;
+using System.Numerics;
 using NAudio.Wave;
+using SoundTouch;
 
 namespace NaPovtore;
 
@@ -11,10 +13,15 @@ internal sealed class LoopSource : ISampleProvider, IDisposable
     readonly AudioFileReader reader;
     readonly float[]? clip;
     int index;
+    SoundTouchProcessor? tempo;
+    float[]? stretchInput;
+    bool flushed;
+    double rate=1, played;
     volatile float gain = 0.4f;
     float limiterGain = 1f;
     readonly float limiterRelease;
     public volatile bool Repeat = true;
+    internal volatile LocalSpectrum? Tap;
     public WaveFormat WaveFormat => reader.WaveFormat;
     public long Samples { get; }
     public double Seconds => (double)Samples / WaveFormat.Channels / WaveFormat.SampleRate;
@@ -26,7 +33,7 @@ internal sealed class LoopSource : ISampleProvider, IDisposable
         {
             lock (gate)
             {
-                long n = clip == null ? reader.Position / sizeof(float) : index;
+                double n = tempo!=null ? played : clip == null ? reader.Position / sizeof(float) : index;
                 return Math.Clamp((double)n / Samples, 0, 1);
             }
         }
@@ -41,10 +48,12 @@ internal sealed class LoopSource : ISampleProvider, IDisposable
             if (Samples <= 0 || WaveFormat.Channels <= 0 || WaveFormat.SampleRate <= 0)
                 throw new InvalidDataException();
             limiterRelease = 1f - MathF.Exp(-1f / (0.075f * WaveFormat.SampleRate));
-            // Short clips stay decoded. Longer recordings are streamed.
-            if (reader.Length <= 24 * 1024 * 1024)
+            // Only keep short, frequently looping samples decoded. Larger
+            // tracks use the same streaming decoder as long recordings.
+            if (reader.Length <= 2 * 1024 * 1024)
             {
-                float[] data = new float[Samples + WaveFormat.SampleRate * WaveFormat.Channels];
+                int padding=Math.Min(16384,WaveFormat.SampleRate) * WaveFormat.Channels;
+                float[] data = new float[Samples + padding];
                 int n = 0;
                 while (n < data.Length)
                 {
@@ -69,6 +78,27 @@ internal sealed class LoopSource : ISampleProvider, IDisposable
         }
     }
 
+    internal void SetSpeed(double speed)
+    {
+        if (speed is <.5 or >2 || !double.IsFinite(speed)) throw new ArgumentOutOfRangeException(nameof(speed));
+        lock (gate)
+        {
+            if (speed==rate) return;
+            SoundTouchProcessor? next = null;
+            if (speed!=1)
+            {
+                next = new SoundTouchProcessor { SampleRate=WaveFormat.SampleRate, Channels=WaveFormat.Channels, Tempo=speed };
+                stretchInput ??= new float[1024*WaveFormat.Channels];
+            }
+            // Discard any queued stretch output at its audible source time.
+            // At 1x we go back to the original sample-for-sample decoder.
+            double position=Fraction;
+            rate=speed;
+            tempo=next;
+            Seek(position);
+        }
+    }
+
     public void Seek(double fraction)
     {
         lock (gate)
@@ -78,6 +108,9 @@ internal sealed class LoopSource : ISampleProvider, IDisposable
             long pos = Math.Max(0, Math.Min(frame * channels, Samples - channels));
             if (clip == null) reader.Position = pos * sizeof(float);
             else index = (int)pos;
+            tempo?.Clear();
+            played=pos;
+            flushed=false;
             limiterGain = 1f;
         }
     }
@@ -86,32 +119,64 @@ internal sealed class LoopSource : ISampleProvider, IDisposable
     {
         lock (gate)
         {
-            int filled = 0;
-            bool rewound = false;
-            while (filled < buffer.Length)
-            {
-                int n;
-                if (clip != null)
-                {
-                    n = Math.Min((int)Samples - index, buffer.Length - filled);
-                    clip.AsSpan(index, n).CopyTo(buffer[filled..]);
-                    index += n;
-                }
-                else n = reader.Read(buffer[filled..]);
-                if (n == 0)
-                {
-                    if (!Repeat || rewound) break;
-                    if (clip == null) reader.Position = 0;
-                    index = 0;
-                    rewound = true;
-                    continue;
-                }
-                filled += n;
-                rewound = false;
-            }
+            int filled = tempo==null ? Decode(buffer) : Stretch(buffer,tempo);
+            Tap?.Write(buffer[..filled]);
             ApplyGain(buffer[..filled]);
             return filled;
         }
+    }
+
+    int Stretch(Span<float> buffer, SoundTouchProcessor processor)
+    {
+        int channels=WaveFormat.Channels, written=0;
+        while (buffer.Length-written>=channels)
+        {
+            int frames=processor.ReceiveSamples(buffer[written..],(buffer.Length-written)/channels);
+            if (frames>0)
+            {
+                written+=frames*channels;
+                continue;
+            }
+            if (flushed) break;
+            int samples=Decode(stretchInput);
+            if (samples<channels)
+            {
+                processor.Flush();
+                flushed=true;
+            }
+            else processor.PutSamples(stretchInput.AsSpan(0,samples),samples/channels);
+        }
+        played+=written*rate;
+        played=Repeat ? played%Samples : Math.Min(played,Samples);
+        return written;
+    }
+
+    int Decode(Span<float> buffer)
+    {
+        int filled = 0;
+        bool rewound = false;
+        while (filled < buffer.Length)
+        {
+            int n;
+            if (clip != null)
+            {
+                n = Math.Min((int)Samples - index, buffer.Length - filled);
+                clip.AsSpan(index, n).CopyTo(buffer[filled..]);
+                index += n;
+            }
+            else n = reader.Read(buffer[filled..]);
+            if (n == 0)
+            {
+                if (!Repeat || rewound) break;
+                if (clip == null) reader.Position = 0;
+                index = 0;
+                rewound = true;
+                continue;
+            }
+            filled += n;
+            rewound = false;
+        }
+        return filled;
     }
 
     void ApplyGain(Span<float> samples)
@@ -122,7 +187,16 @@ internal sealed class LoopSource : ISampleProvider, IDisposable
             limiterGain = 1f;
             if (level == 0) samples.Clear();
             else if (level != 1f)
-                for (int i = 0; i < samples.Length; i++) samples[i] *= level;
+            {
+                int i=0;
+                if (Vector.IsHardwareAccelerated)
+                {
+                    var factors=new Vector<float>(level);
+                    for (; i<=samples.Length-Vector<float>.Count; i+=Vector<float>.Count)
+                        (new Vector<float>(samples[i..])*factors).CopyTo(samples[i..]);
+                }
+                for (; i<samples.Length; i++) samples[i]*=level;
+            }
             return;
         }
 
