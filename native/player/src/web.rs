@@ -59,6 +59,7 @@ impl Browser {
     ) -> windows::core::Result<()> {
         self.generation += 1;
         self.target = url.clone();
+        let lyrics = url.starts_with("https://genius.com/");
         self.pending = Some(url);
         if self.inner.is_some() {
             return Ok(());
@@ -83,6 +84,7 @@ impl Browser {
                     state.borrow_mut().failure = true;
                     return Ok(());
                 };
+                let resource_env = env.clone();
                 let controller_cb = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
                     move |result, controller| {
                         let Some(state) = weak.upgrade() else {
@@ -100,8 +102,49 @@ impl Browser {
                                 right: -300,
                                 bottom: 900,
                             })?;
-                            controller.SetIsVisible(true)?;
+                            controller.SetIsVisible(!lyrics)?;
                             let web = controller.CoreWebView2()?;
+                            if widget || lyrics {
+                                web.cast::<ICoreWebView2_8>()?.SetIsMuted(true)?;
+                            }
+                            if lyrics {
+                                for resource in [
+                                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+                                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+                                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+                                ] {
+                                    web.AddWebResourceRequestedFilter(w!("*"), resource)?;
+                                }
+                                let mut token = 0;
+                                web.add_WebResourceRequested(
+                                    &WebResourceRequestedEventHandler::create(Box::new(
+                                        move |_, args| {
+                                            if let Some(args) = args {
+                                                let response = resource_env
+                                                    .CreateWebResourceResponse(
+                                                        None,
+                                                        204,
+                                                        w!("No Content"),
+                                                        w!(""),
+                                                    )?;
+                                                args.SetResponse(&response)?;
+                                            }
+                                            Ok(())
+                                        },
+                                    )),
+                                    &mut token,
+                                )?;
+                            }
+                            let mut block = 0;
+                            web.add_NewWindowRequested(
+                                &NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+                                    if let Some(args) = args {
+                                        args.SetHandled(true)?;
+                                    }
+                                    Ok(())
+                                })),
+                                &mut block,
+                            )?;
                             let settings = web.Settings()?;
                             settings.SetAreDevToolsEnabled(false)?;
                             settings.SetAreDefaultContextMenusEnabled(false)?;
@@ -153,12 +196,36 @@ impl Browser {
                         Ok(())
                     },
                 ));
-                if unsafe { env.CreateCoreWebView2Controller(hwnd, &controller_cb) }.is_err() {
+                let creating = unsafe {
+                    if lyrics {
+                        let private: ICoreWebView2Environment10 = env.cast()?;
+                        let options = private.CreateCoreWebView2ControllerOptions()?;
+                        options.SetProfileName(w!("Genius"))?;
+                        options.SetIsInPrivateModeEnabled(true)?;
+                        private.CreateCoreWebView2ControllerWithOptions(
+                            hwnd,
+                            &options,
+                            &controller_cb,
+                        )
+                    } else {
+                        env.CreateCoreWebView2Controller(hwnd, &controller_cb)
+                    }
+                };
+                if creating.is_err() {
                     state.borrow_mut().failure = true;
                 }
                 Ok(())
             }));
-        unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, None, &env_cb) }
+        let options: ICoreWebView2EnvironmentOptions =
+            CoreWebView2EnvironmentOptions::default().into();
+        unsafe {
+            if widget {
+                options.SetAdditionalBrowserArguments(w!(
+                    "--autoplay-policy=no-user-gesture-required"
+                ))?;
+            }
+            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &env_cb)
+        }
     }
     pub fn login_bounds(&self, bounds: RECT) {
         if let Some(state) = &self.inner
@@ -213,6 +280,14 @@ impl Browser {
                 Ok(())
             }));
             let _ = unsafe { view.web.ExecuteScript(&HSTRING::from(js), &cb) };
+        }
+    }
+    pub fn muted(&self, muted: bool) {
+        if let Some(inner) = &self.inner
+            && let Some(view) = &inner.borrow().view
+            && let Ok(v) = view.web.cast::<ICoreWebView2_8>()
+        {
+            let _ = unsafe { v.SetIsMuted(muted) };
         }
     }
     pub fn post(&self, obj: Value) {

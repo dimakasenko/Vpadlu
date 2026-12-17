@@ -103,6 +103,16 @@ pub fn ovh(artist: &str, title: &str) -> Option<String> {
         .map(str::to_string)
 }
 pub fn genius(artist: &str, title: &str, rows: &[Value]) -> Option<String> {
+    let mut unique = std::collections::HashSet::new();
+    let rows: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            let href = text(&row["Url"]);
+            href.starts_with("https://genius.com/")
+                && href.ends_with("-lyrics")
+                && unique.insert(href)
+        })
+        .collect();
     let hits: Vec<_> = rows
         .iter()
         .map(|a| json!({"artist":a["Artist"],"title":a["Title"]}))

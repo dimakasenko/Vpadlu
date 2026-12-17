@@ -220,6 +220,8 @@ pub struct Lyrics {
     pub manual: i64,
     pub hint: String,
     pub source: String,
+    pub candidates: usize,
+    pub matched: bool,
     job: Option<Receiver<Option<String>>>,
     browser: Browser,
     stage: u8,
@@ -485,8 +487,10 @@ impl Player {
             audio.send(Control::Set(self.params()));
         }
         if self.ready && !self.local() {
+            let level = self.settings.volume;
             self.widget
-                .post(json!({"name":"volume","arg":self.settings.volume}));
+                .post(json!({"name":"volume","arg":if level==0.{40.}else{level}}));
+            self.widget.muted(level == 0.);
             self.widget.post(json!({"name":"speed","arg":self.speed}));
             self.revision += 1;
             let gains = self.settings.gains();
@@ -857,9 +861,15 @@ impl Player {
             return;
         }
         self.lyrics.hint = "歌詞を検索中…".into();
+        // The first opened file can still be waiting for its decoder. Zero
+        // duration would accept an unrelated version with the same title.
+        if !self.ready {
+            return;
+        }
         self.lyrics.source = "LRCLIB".into();
         if self.offline {
             self.lyrics.hint = "歌詞が見つかりません".into();
+            self.lyrics.stage = 5;
             return;
         }
         let (a, t) = song.names();
@@ -956,7 +966,9 @@ impl Player {
                 let Some((a, t)) = self.song().map(Song::names) else {
                     return;
                 };
+                self.lyrics.candidates = v.as_array().map_or(0, Vec::len);
                 if let Some(url) = v.as_array().and_then(|list| net::genius(&a, &t, list)) {
+                    self.lyrics.matched = true;
                     let _ = self.lyrics.browser.open(
                         self.hwnd,
                         &self.settings.root.join("Genius"),
@@ -1146,7 +1158,7 @@ impl Player {
                 "position" => self.elapsed = n,
                 "duration" => self.length = n,
                 "play" => self.play = true,
-                "pause" => self.play = false,
+                "pause" if self.ready => self.play = false,
                 "end" => ended = true,
                 "noBoost" => {
                     if self.settings.volume > 100. {

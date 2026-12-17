@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod audio;
 mod controls;
+mod media;
 mod model;
 mod net;
 mod paint;
@@ -336,7 +337,12 @@ fn run() -> Result<()> {
         let mut last_volume = 0;
         let mut last_frame = -1000;
         let mut verified = 0;
-        if test && args.iter().any(|a| a == "--genius") {
+        let mut smtc = if !test && !online || args.iter().any(|a| a == "--check-media") {
+            media::Media::new(hwnd).ok()
+        } else {
+            None
+        };
+        if test && genius {
             p.popup("Lyrics");
         }
         while !quit && GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -419,6 +425,16 @@ fn run() -> Result<()> {
             }
             if tick {
                 p.tick(visible);
+                if let Some(media) = smtc.as_mut() {
+                    let state = media.update(&mut p);
+                    if test
+                        && p.ready
+                        && p.now() > 1000
+                        && !std::path::Path::new("media.log").exists()
+                    {
+                        let _ = std::fs::write("media.log", format!("{state:?}"));
+                    }
+                }
                 if visible
                     && (p.tab == "Home"
                         || p.play
@@ -429,15 +445,17 @@ fn run() -> Result<()> {
                 {
                     redraw = true
                 }
-                if test && args.iter().any(|a| a == "--genius") {
+                if test && genius {
                     if p.lyrics.data.is_some() || p.now() > 29000 {
                         std::fs::write(
                             "lyrics.log",
                             format!(
-                                "lines={} hint={} source={}",
+                                "lines={} hint={} source={} candidates={} matched={}",
                                 p.lyrics.data.as_ref().map_or(0, |v| v.lines.len()),
                                 p.lyrics.hint,
-                                p.lyrics.source
+                                p.lyrics.source,
+                                p.lyrics.candidates,
+                                p.lyrics.matched
                             ),
                         )?;
                         quit = true;
@@ -485,7 +503,7 @@ fn run() -> Result<()> {
                     }
                 }
                 if online {
-                    if p.now() > 1000 && !p.rows.is_empty() && p.song().is_none() {
+                    if p.now() > 1000 && !p.loading && !p.rows.is_empty() && p.song().is_none() {
                         p.settings.eq.preset = "SURROUND".into();
                         p.open_row(0);
                     }
@@ -538,6 +556,7 @@ fn run() -> Result<()> {
         }
         let _ = KillTimer(Some(hwnd), 1);
         p.save();
+        drop(smtc);
         drop(p);
         drop(canvas);
         DestroyWindow(hwnd)?;
