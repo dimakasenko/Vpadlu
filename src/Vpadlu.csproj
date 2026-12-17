@@ -40,7 +40,7 @@
     <EmbeddedResource Include="SoundBoost.js" LogicalName="SoundBoost.js" />
     <EmbeddedResource Include="WebView2.LICENSE.txt" />
     <EmbeddedResource Include="WebView2.NOTICE.txt" />
-    <InternalsVisibleTo Include="PlayerTests" />
+    <InternalsVisibleTo Include="PlayerTests" /><InternalsVisibleTo Include="VpadluLayout" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="$(CoreDir)\target\release\vpadlu_core.dll" Link="vpadlu_core.dll"

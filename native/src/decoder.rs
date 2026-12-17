@@ -21,7 +21,7 @@ use symphonia::{
 
 // Each stream is owned by a SafeHandle. The host serializes seek, read and
 // close. Keep only the unread tail of the current decoded packet.
-struct Stream {
+pub struct Stream {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn Decoder>,
     track: u32,
@@ -35,7 +35,11 @@ struct Stream {
 }
 
 impl Stream {
-    fn open(path: &Path) -> Option<Self> {
+    pub fn format(&self) -> (u32, usize, u64) {
+        (self.rate, self.channels, self.frames)
+    }
+
+    pub fn open(path: &Path) -> Option<Self> {
         let file = File::open(path).ok()?;
         let source = MediaSourceStream::new(Box::new(file), Default::default());
         let opts = FormatOptions {
@@ -116,6 +120,14 @@ impl Stream {
             self.offset = std::mem::take(&mut self.skip);
             return Ok(true);
         }
+    }
+
+    pub fn read_samples(&mut self, dst: &mut [f32]) -> Option<usize> {
+        self.read(dst).ok()
+    }
+
+    pub fn seek_frame(&mut self, frame: u64) -> bool {
+        frame < self.frames && self.seek(frame).is_ok()
     }
 
     fn read(&mut self, dst: &mut [f32]) -> Result<usize, ()> {

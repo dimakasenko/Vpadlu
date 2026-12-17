@@ -5,7 +5,7 @@ const GROUPS: usize = 6;
 const HISTORY: usize = 120;
 
 #[repr(C)]
-struct Meter {
+pub struct Meter {
     received: i64,
     advanced: i64,
     sampled: i64,
@@ -13,16 +13,39 @@ struct Meter {
     version: i32,
     reference: f32,
     slow_bass: f32,
-    beat: f32,
-    energy: f32,
+    pub beat: f32,
+    pub energy: f32,
     target: [f32; BANDS],
-    bands: [f32; BANDS],
-    levels: [f32; GROUPS],
+    pub bands: [f32; BANDS],
+    pub levels: [f32; GROUPS],
     history: [[f32; GROUPS]; HISTORY],
 }
 
+impl Default for Meter {
+    fn default() -> Self {
+        Self {
+            reference: -200.,
+            received: 0,
+            advanced: 0,
+            sampled: 0,
+            head: 0,
+            version: 0,
+            slow_bass: 0.,
+            beat: 0.,
+            energy: 0.,
+            target: [0.; BANDS],
+            bands: [0.; BANDS],
+            levels: [0.; GROUPS],
+            history: [[0.; GROUPS]; HISTORY],
+        }
+    }
+}
+
 impl Meter {
-    fn accept(&mut self, now: i64, db: &[f32; BANDS]) {
+    pub fn past(&self, index: usize) -> &[f32; GROUPS] {
+        &self.history[(self.head as usize + index % HISTORY) % HISTORY]
+    }
+    pub fn accept(&mut self, now: i64, db: &[f32; BANDS]) {
         let peak = db.iter().copied().fold(-200.0, f32::max);
         if peak < -165.0 {
             self.target.fill(0.);
@@ -37,7 +60,7 @@ impl Meter {
         self.received = now;
     }
 
-    fn advance(&mut self, now: i64, playing: bool) {
+    pub fn advance(&mut self, now: i64, playing: bool) {
         let dt = (now - self.advanced).clamp(1, 1000) as f32 * 0.001;
         self.advanced = now;
         if !playing || now - self.received > 200 {

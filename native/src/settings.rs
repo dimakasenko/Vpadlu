@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 // Slider position is intentionally nonlinear below 10%. Percentages in saved
 // profiles, the Windows controls and the renderer always use the physical level.
-fn position(p: f64) -> f64 {
+pub fn position(p: f64) -> f64 {
     if p <= 0.1 {
         p * 100.
     } else if p <= 1. {
@@ -16,7 +16,7 @@ fn position(p: f64) -> f64 {
     }
 }
 
-fn percent(x: f64) -> f64 {
+pub fn percent(x: f64) -> f64 {
     let level = if x <= 10. {
         x / 100.
     } else if x <= 19. {
@@ -40,7 +40,7 @@ extern "C" fn vp_percent(x: f64) -> f64 {
     percent(x)
 }
 #[unsafe(no_mangle)]
-extern "C" fn vp_step(x: f64, direction: i32) -> f64 {
+pub extern "C" fn vp_step(x: f64, direction: i32) -> f64 {
     let level = percent(x);
     let step = direction.signum() as f64;
     if direction == 0 {
@@ -54,11 +54,11 @@ extern "C" fn vp_step(x: f64, direction: i32) -> f64 {
 
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
-pub(super) struct Appearance<'a> {
-    theme: u8,
-    color: &'a str,
-    grain: [u8; 3],
-    glow: [u8; 3],
+pub struct Appearance<'a> {
+    pub theme: u8,
+    pub color: &'a str,
+    pub grain: [u8; 3],
+    pub glow: [u8; 3],
 }
 
 fn levels(line: Option<&str>, mut defaults: [u8; 3]) -> [u8; 3] {
@@ -72,7 +72,7 @@ fn levels(line: Option<&str>, mut defaults: [u8; 3]) -> [u8; 3] {
     defaults
 }
 
-pub(super) fn appearance(text: &str) -> Appearance<'_> {
+pub fn appearance(text: &str) -> Appearance<'_> {
     let mut lines = text.lines();
     let theme = match lines.next() {
         Some("Classic" | "Modern") => 1,
@@ -89,11 +89,11 @@ pub(super) fn appearance(text: &str) -> Appearance<'_> {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub(super) struct Equalizer {
-    preset: String,
-    enabled: bool,
-    custom: [f64; 11],
-    space: i32,
+pub struct Equalizer {
+    pub preset: String,
+    pub enabled: bool,
+    pub custom: [f64; 11],
+    pub space: i32,
 }
 
 impl Default for Equalizer {
@@ -107,7 +107,7 @@ impl Default for Equalizer {
     }
 }
 
-pub(super) fn equalizer(bytes: &[u8]) -> Option<Equalizer> {
+pub fn equalizer(bytes: &[u8]) -> Option<Equalizer> {
     let mut eq: Equalizer = serde_json::from_slice(bytes).ok()?;
     // Keep saved custom bands and power state when retiring ELECTRONIC.
     if eq.preset == "ELECTRONIC" {

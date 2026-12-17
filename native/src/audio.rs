@@ -2,7 +2,7 @@ use std::slice;
 
 // Apply one gain per frame so a peak on one channel does not pan the sound.
 // The returned envelope is passed back on the next WASAPI buffer.
-fn gain(
+pub fn gain(
     samples: &mut [f32],
     channels: usize,
     level: f32,
@@ -10,6 +10,7 @@ fn gain(
     release: f32,
     protect: bool,
 ) -> f32 {
+    assert!(channels > 0);
     if level <= 1.0 && !protect {
         if level == 0.0 {
             samples.fill(0.0);

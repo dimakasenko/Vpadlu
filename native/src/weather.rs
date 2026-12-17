@@ -4,13 +4,13 @@ use std::slice;
 // Pass timestamps in UTC seconds. Time zone formatting and all localized
 // strings belong to the view. Forecast values are two independent percentages.
 #[repr(C)]
-struct Report {
-    time: i64,
-    first: i32,
-    second: i32,
+pub struct Report {
+    pub time: i64,
+    pub first: i32,
+    pub second: i32,
 }
 
-fn conditions(root: &Value, now: i64) -> Option<Report> {
+pub fn conditions(root: &Value, now: i64) -> Option<Report> {
     let current = root.get("current")?;
     let time = current.get("time")?.as_i64()?;
     let degrees = current.get("temperature_2m")?.as_f64()?;
@@ -29,7 +29,7 @@ fn conditions(root: &Value, now: i64) -> Option<Report> {
     })
 }
 
-fn chances(root: &Value, now: i64) -> Option<Report> {
+pub fn chances(root: &Value, now: i64) -> Option<Report> {
     // ICON labels an accumulation by the end of the observation hour.
     let time = (now / 3600 + 1) * 3600;
     let hourly = root.get("hourly")?.as_object()?;

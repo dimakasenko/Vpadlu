@@ -28,7 +28,7 @@ impl RoomLine {
     }
 }
 
-struct Surround {
+pub struct Surround {
     lines: [RoomLine; 4],
     bass: f32,
     damping: f32,
@@ -39,7 +39,8 @@ struct Surround {
 }
 
 impl Surround {
-    fn new(rate: f32) -> Self {
+    pub fn new(rate: f32) -> Self {
+        assert!((8000.0..=384000.0).contains(&rate));
         Self {
             lines: [0.0127, 0.0179, 0.0247, 0.0313].map(|s| RoomLine::new(rate, s)),
             bass: 1. - (-TAU * 180. / rate).exp(),
@@ -51,7 +52,7 @@ impl Surround {
         }
     }
 
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.samples.fill(0.);
             line.index = 0;
@@ -62,7 +63,7 @@ impl Surround {
         self.amount = 0.;
     }
 
-    fn process(&mut self, pcm: &mut [f32], target: f32) -> bool {
+    pub fn process(&mut self, pcm: &mut [f32], target: f32) -> bool {
         if self.amount == 0. && target == 0. {
             return false;
         }

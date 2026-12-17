@@ -7,7 +7,14 @@ const RESTART: i32 = -2;
 const REPLAY: i32 = -3;
 const REFILL: i32 = -4;
 
-fn select(current: i32, len: i32, step: i32, repeat: bool, station: bool, blocked: &[u8]) -> i32 {
+pub fn select(
+    current: i32,
+    len: i32,
+    step: i32,
+    repeat: bool,
+    station: bool,
+    blocked: &[u8],
+) -> i32 {
     if !(-1..=1).contains(&step) || len < 0 {
         return STOP;
     }

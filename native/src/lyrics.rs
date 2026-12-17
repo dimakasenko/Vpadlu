@@ -2,23 +2,23 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "PascalCase")]
-struct Word {
-    at: i64,
-    offset: usize,
-    length: usize,
+pub struct Word {
+    pub at: i64,
+    pub offset: usize,
+    pub length: usize,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
-struct Line {
-    at: i64,
-    text: String,
-    words: Vec<Word>,
+pub struct Line {
+    pub at: i64,
+    pub text: String,
+    pub words: Vec<Word>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
-pub(super) struct Lyrics {
-    offset: i32,
-    lines: Vec<Line>,
+pub struct Lyrics {
+    pub offset: i32,
+    pub lines: Vec<Line>,
 }
 
 fn stamp(tag: &str) -> Option<i64> {
@@ -85,7 +85,7 @@ fn inline(body: &str, start: i64) -> (String, Vec<Word>) {
     (text, words)
 }
 
-pub(super) fn parse(input: &str) -> Option<Lyrics> {
+pub fn parse(input: &str) -> Option<Lyrics> {
     if input.encode_utf16().count() > 150000 {
         return None;
     }

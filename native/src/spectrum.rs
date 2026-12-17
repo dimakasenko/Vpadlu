@@ -6,7 +6,7 @@ const BANDS: usize = 16;
 
 // One plan per active tap. All buffers are reused on the analysis worker.
 // WASAPI never runs the transform or waits on it.
-struct Analyzer {
+pub struct Analyzer {
     fft: Arc<dyn RealToComplex<f32>>,
     input: Vec<f32>,
     bins: Vec<Complex32>,
@@ -16,7 +16,7 @@ struct Analyzer {
 }
 
 impl Analyzer {
-    fn new(rate: usize, hz: &[i32; BANDS + 1]) -> Self {
+    pub fn new(rate: usize, hz: &[i32; BANDS + 1]) -> Self {
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(N);
         let window = (0..N)
             .map(|i| (0.5 - 0.5 * (TAU * i as f32 / (N - 1) as f32).cos()) / N as f32)
@@ -31,7 +31,7 @@ impl Analyzer {
         }
     }
 
-    fn analyze(&mut self, channels: &[f32], db: &mut [f32; BANDS]) -> bool {
+    pub fn analyze(&mut self, channels: &[f32], db: &mut [f32; BANDS]) -> bool {
         db.fill(-200.0);
         for channel in channels.as_chunks::<N>().0 {
             for ((x, sample), w) in self.input.iter_mut().zip(channel).zip(&self.window) {

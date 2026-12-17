@@ -1,5 +1,18 @@
 //! Private win-x64 ABI. Pinned slices belong to the caller for one call only.
 //! Opaque objects are returned to this DLL for destruction via SafeHandle.
+// Safe Rust API for the standalone Windows player. The existing DLL keeps
+// the same exports for the WPF reference build.
+pub use audio::gain;
+pub use decoder::Stream;
+pub use lyrics::{Line, Lyrics, Word, parse};
+pub use meter::Meter;
+pub use settings::{Appearance, Equalizer, appearance, equalizer, percent, position, vp_step};
+pub use spectrum::Analyzer;
+pub use storage::save;
+pub use surround::Surround;
+pub use transport::select;
+pub use weather::{Report, chances, conditions};
+
 mod audio;
 mod cloud;
 mod decoder;
@@ -24,7 +37,7 @@ pub extern "C" fn vpadlu_abi() -> u32 {
 
 // Variable-size requests run off the audio path. Only return fully serialized
 // results. A null pointer signals an invalid request, distinct from JSON null.
-fn request(op: i32, input: &[u8]) -> Option<Vec<u8>> {
+pub fn request(op: i32, input: &[u8]) -> Option<Vec<u8>> {
     match op {
         1 => serde_json::to_vec(&lyrics::parse(std::str::from_utf8(input).ok()?)).ok(),
         2 => serde_json::to_vec(&lyrics::rank(serde_json::from_slice(input).ok()?)).ok(),

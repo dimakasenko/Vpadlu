@@ -11,7 +11,7 @@ use std::{
 // Write a sibling file, then replace the old version in a single rename.
 // create_new prevents following a stale temporary file or colliding with a
 // second player. The caller retains its mutex for read/merge/write operations.
-fn save(path: &Path, content: &[u8]) -> io::Result<()> {
+pub fn save(path: &Path, content: &[u8]) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
