@@ -29,20 +29,22 @@ internal sealed class Widget(MainWindow owner,Library library,bool test) : IDisp
     internal string TrackArtist {get; private set;}="";
     internal double ActualSpeed {get; private set;}=1;
     double[]? equalizer;
-    int eqRevision;
+    int eqRevision, space;
     internal bool EqActive {get; private set;}
     internal bool EqUnavailable {get; private set;}
-    internal void SetEqualizer(double[]? values)
+    internal void SetEqualizer(double[]? values,int spacePercent)
     {
         if (values==null && equalizer==null) return;
+        // An acknowledgement of a tone curve doesn't prove the room stage is running.
+        if (values==null || (space>0)!=(spacePercent>0)) EqActive=EqUnavailable=false;
         equalizer=values;
-        if (values==null) EqActive=EqUnavailable=false;
+        space=spacePercent;
         SendEqualizer();
     }
     void SendEqualizer()
     {
         if (!Loaded || core==null || closed) return;
-        core.PostWebMessageAsJson(JsonSerializer.Serialize(new {name="eq",values=equalizer,revision=++eqRevision}));
+        core.PostWebMessageAsJson(JsonSerializer.Serialize(new {name="eq",values=equalizer,space,revision=++eqRevision}));
     }
     double speed=1;
     internal void SetSpeed(double value)
@@ -124,12 +126,12 @@ internal sealed class Widget(MainWindow owner,Library library,bool test) : IDisp
         if(closed || args.Source!=Current || core==null)return;
         try
         {
-            using var doc=JsonDocument.Parse(args.WebMessageAsJson);
-            var msg=doc.RootElement;
-            if(msg.ValueKind!=JsonValueKind.Array || msg.GetArrayLength()!=2)return;
-            var kind=msg[0].GetString()??"";
-            if (kind=="trackInfo")
+            string raw=args.WebMessageAsJson;
+            if (raw.Contains("\"trackInfo\"",StringComparison.Ordinal))
             {
+                using var doc=JsonDocument.Parse(raw);
+                var msg=doc.RootElement;
+                if (msg.ValueKind!=JsonValueKind.Array || msg.GetArrayLength()!=2 || msg[0].GetString()!="trackInfo") return;
                 var meta=msg[1];
                 if (meta.ValueKind==JsonValueKind.Array && meta.GetArrayLength()==2 &&
                     meta[0].ValueKind==JsonValueKind.String && meta[1].ValueKind==JsonValueKind.String)
@@ -139,22 +141,13 @@ internal sealed class Widget(MainWindow owner,Library library,bool test) : IDisp
                 }
                 return;
             }
-            if (kind=="spectrum")
+            string kind=RustCore.WidgetEvent(raw,bands,out double value);
+            if (kind is "spectrum" or "invalidSpectrum")
             {
                 pendingSample=0;
-                if (!MeterEnabled || !Playing || msg[1].ValueKind!=JsonValueKind.Array ||
-                    msg[1].GetArrayLength()!=bands.Length) return;
-                int i=0;
-                foreach (var bin in msg[1].EnumerateArray())
-                {
-                    if (!bin.TryGetSingle(out float db) || !float.IsFinite(db)) return;
-                    bands[i++]=Math.Clamp(db,-200,30);
-                }
-                MeterFrame?.Invoke(bands);
+                if (kind=="spectrum" && MeterEnabled && Playing) MeterFrame?.Invoke(bands);
                 return;
             }
-            var value=msg[1].GetDouble();
-            if(!double.IsFinite(value)||value<0)return;
             switch(kind)
             {
                 case "ready":
@@ -383,7 +376,7 @@ host.addEventListener('message',e=>{
  if(m.name==='eq'){
    eqRevision=m.revision;
    eqPending=m.values!==null;
-   frame.contentWindow.postMessage({npEq:m.values,npEqRevision:eqRevision},cloud);
+   frame.contentWindow.postMessage({npEq:m.values,npSpace:m.space,npEqRevision:eqRevision},cloud);
    checkEq();
  }
  if(m.name==='meter') frame.contentWindow.postMessage({npMeter:m.edges},cloud);
@@ -395,7 +388,10 @@ host.addEventListener('message',e=>{
    setGain();
    checkGain();
  }
- if(m.name==='seek') w.seekTo(Math.round(m.arg*1000));
+ if(m.name==='seek') {
+   frame.contentWindow.postMessage({npResetSpace:true},cloud);
+   w.seekTo(Math.round(m.arg*1000));
+ }
 });
 </script></body></html>
 """;

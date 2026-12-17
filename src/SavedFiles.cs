@@ -56,15 +56,12 @@ public partial class MainWindow
             if (!access.WaitOne(TimeSpan.FromMilliseconds(350))) throw new TimeoutException();
         }
         catch (AbandonedMutexException) { }
-        string temporary = SavedFilesPath + ".tmp";
         try
         {
             var saved = ReadSavedFiles();
             if (removal != null) saved.RemoveAll(path => FilePathComparer.Equals(path, removal));
             saved = saved.Concat(additions).Distinct(FilePathComparer).ToList();
-            Directory.CreateDirectory(folder);
-            File.WriteAllText(temporary, JsonSerializer.Serialize(saved));
-            File.Move(temporary, SavedFilesPath, overwrite: true);
+            RustCore.SaveJson(SavedFilesPath, saved);
         }
         finally { access.ReleaseMutex(); }
     }

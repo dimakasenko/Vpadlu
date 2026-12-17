@@ -55,7 +55,7 @@ public partial class MainWindow
         if (listening == null) return;
         listened.Stop();
         double seconds = listened.Elapsed.TotalSeconds;
-        int score = finished ? 2 : seconds >= 45 ? 1 : skipped && seconds < 25 ? -1 : 0;
+        int score = RustCore.Rating(seconds,finished,skipped);
         listeningTaste!.Remember(listening, score);
         listening = null;
         listeningTaste = null;
@@ -324,26 +324,20 @@ public partial class MainWindow
         if (queue.Count - queue.IndexOf(current) <= 4) _ = Refill(wave!);
     }
 
-    async Task MoveWave(int by)
+    async Task AdvanceAfterRefill(WaveSession session)
     {
-        if (wave == null || current == null) return;
-        var session = wave;
-        int pos = queue.IndexOf(current) + by;
-        while (pos >= 0 && pos < queue.Count && session.Mix.Unavailable.Contains(queue[pos].Link)) pos += by;
-        if (pos < 0) { Seek(0); return; }
-        if (pos >= queue.Count)
+        session.Waiting = true;
+        int version = turn;
+        bool added;
+        try { added = await Refill(session); }
+        finally { session.Waiting = false; }
+        if (closed || wave != session || turn != version || current == null) return;
+        // Availability may have changed during the network request.
+        int pos = RustCore.Next(queue,current,1,false,session.Mix.Unavailable);
+        if (!added || pos < 0)
         {
-            if (session.Waiting) return;
-            session.Waiting = true;
-            int version = turn;
-            bool added = await Refill(session);
-            session.Waiting = false;
-            if (closed || wave != session || turn != version) return;
-            if (!added || pos >= queue.Count)
-            {
-                Notify("Пока нет новых рекомендаций. Попробуй следующую композицию ещё раз или начни волну заново.");
-                return;
-            }
+            Notify("Пока нет новых рекомендаций. Попробуй следующую композицию ещё раз или начни волну заново.");
+            return;
         }
         await PlayItem(queue[pos],false);
     }

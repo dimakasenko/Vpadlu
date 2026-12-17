@@ -44,7 +44,7 @@ public partial class MainWindow:Window
         Width=Math.Min(Width,area.Width-16);
         Height=Math.Min(Height,area.Height-18);
         if(test){WindowStartupLocation=WindowStartupLocation.Manual;Left=-10000;Top=-10000;ShowInTaskbar=false;ShowActivated=false;}
-        folder=test?(testFolder ?? Path.Combine(AppContext.BaseDirectory,"TestSite")):Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NaPovtore","Cloud");
+        folder=test ? (testFolder ?? Path.Combine(AppContext.BaseDirectory,"TestSite")) : ProfileFolder();
         RestoreFiles();
         lib=new Library(Root,folder);
         widget=new Widget(this,lib,test);
@@ -82,6 +82,15 @@ public partial class MainWindow:Window
         try {handle=Links.Handle(File.ReadAllText(Path.Combine(folder,"collection.txt")));}catch{}
         ApplyVolume();UpdateButtons();
     }
+    static string ProfileFolder()
+    {
+#if VPADLU_PORTABLE
+        return Path.Combine(AppContext.BaseDirectory,"Data","Cloud");
+#else
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"NaPovtore","Cloud");
+#endif
+    }
+
     bool started;
     async void Ready(object sender,RoutedEventArgs e)
     {
@@ -401,7 +410,7 @@ public partial class MainWindow:Window
         if(Links.Handle(Profile.Text) is not string nick){ProfileInfo.Text=eva?"ユーザー名を入力してください。":"Нужен ник из адреса профиля, без почты и пароля.";return;}
         EndListening(); StopWave(); ResetLikes();
         handle=nick;signedIn=false;cache.Clear();
-        try {Directory.CreateDirectory(folder);File.WriteAllText(Path.Combine(folder,"collection.txt"),nick);}catch{}
+        try {RustCore.SaveText(Path.Combine(folder,"collection.txt"),nick);}catch{}
         await ShowTab(target,true);
     }
     async Task ShowSoundCloudSignIn()

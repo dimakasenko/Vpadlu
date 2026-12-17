@@ -16,11 +16,59 @@
                 this.step = 1 / (0.008 * sampleRate);
                 this.limit = false;
                 this.tail = 0;
+                // Match native/src/surround.rs. Each path has its own delay
+                // and damping. No allocations inside the sample loop.
+                this.lines = [.0127,.0179,.0247,.0313].map(seconds=>({
+                    samples:new Float32Array(Math.round(seconds*sampleRate)), index:0, damped:0
+                }));
+                this.bass = 1-Math.exp(-2*Math.PI*180/sampleRate);
+                this.damping = 1-Math.exp(-2*Math.PI*5700/sampleRate);
+                this.spaceStep = 1/(.018*sampleRate);
+                this.space = this.pending = this.revision = 0;
+                this.resetSpace();
                 this.port.onmessage = e => {
+                    if (e.data.resetSpace) { this.resetSpace(); return; }
+                    this.space = e.data.space;
+                    if (this.revision!==e.data.revision) {
+                        this.revision=e.data.revision;
+                        this.pending=this.space>0 ? this.revision : 0;
+                        this.frames=this.inputPower=this.changePower=0;
+                    }
                     this.target = e.data.level;
                     if (this.limit && !e.data.eq) this.tail = Math.ceil(.12 * sampleRate);
                     this.limit = e.data.eq;
                 };
+            }
+            resetSpace() {
+                for (const line of this.lines) {
+                    line.samples.fill(0);
+                    line.damped=line.index=0;
+                }
+                this.mix = this.lowMid = this.lowSide = this.extraL = this.extraR = 0;
+            }
+            feed(line,x) {
+                line.damped += this.damping*(x-line.damped);
+                line.samples[line.index]=line.damped;
+                if (++line.index===line.samples.length) line.index=0;
+            }
+            room(l,r) {
+                this.mix += Math.max(-this.spaceStep, Math.min(this.spaceStep, this.space-this.mix));
+                if (!this.mix) { this.resetSpace(); return; }
+                const mid=(l+r)*.5, side=(l-r)*.5, mix=this.mix;
+                this.lowMid += this.bass*(mid-this.lowMid);
+                this.lowSide += this.bass*(side-this.lowSide);
+                const m=mid-this.lowMid, s=side-this.lowSide;
+                const lines=this.lines;
+                const a=lines[0].samples[lines[0].index], b=lines[1].samples[lines[1].index];
+                const c=lines[2].samples[lines[2].index], d=lines[3].samples[lines[3].index];
+                const k=.5*(.50+.24*mix), send=.35*s;
+                this.feed(lines[0],m+send+k*(a+b+c+d));
+                this.feed(lines[1],m-send+k*(a-b+c-d));
+                this.feed(lines[2],m-send+k*(a+b-c-d));
+                this.feed(lines[3],m+send+k*(a-b-c+d));
+                const wet=mix*(.44+.12*mix);
+                this.extraL=mix*(.53*s-.14*m)+wet*(.75*a+.38*b-.44*c+.30*d);
+                this.extraR=mix*(-.53*s-.14*m)+wet*(.26*a-.51*b+.35*c+.74*d);
             }
             process(inputs, outputs) {
                 const source = inputs[0], dest = outputs[0];
@@ -36,13 +84,27 @@
                 const protect = this.limit || this.tail || this.target > 1 || this.level > 1;
                 for (let i = 0; i < left.length; i++) {
                     this.level += Math.max(-this.step, Math.min(this.step, this.target - this.level));
-                    const peak = Math.max(Math.abs(left[i]), Math.abs(right[i])) * this.level;
+                    if (this.space || this.mix) this.room(left[i],right[i]);
+                    const l=left[i]+this.extraL, r=right[i]+this.extraR;
+                    const peak = Math.max(Math.abs(l), Math.abs(r)) * this.level;
                     const over = peak - 0.86;
                     const allowed = protect && over > 0 ? (0.86 + 0.12 * over / (over + 0.12)) / peak : 1;
                     this.reduction = Math.min(allowed, this.reduction + (1 - this.reduction) * this.release);
                     const gain = this.level * this.reduction;
-                    dest[0][i] = left[i] * gain;
-                    dest[1][i] = right[i] * gain;
+                    dest[0][i] = l * gain;
+                    dest[1][i] = r * gain;
+                    if (this.pending) {
+                        const dl=dest[0][i]-left[i]*gain, dr=dest[1][i]-right[i]*gain;
+                        this.inputPower+=(left[i]*left[i]+right[i]*right[i])*gain*gain;
+                        this.changePower+=dl*dl+dr*dr;
+                    }
+                }
+                // Acknowledge actual audio processing once per change. Compare
+                // output with dry audio at identical gain, never forward PCM.
+                if (this.pending && (this.frames+=left.length)>=sampleRate*.15) {
+                    const delta=this.inputPower>0 ? Math.sqrt(this.changePower/this.inputPower) : 0;
+                    this.port.postMessage({applied:this.pending,delta});
+                    this.pending=0;
                 }
                 return true;
             }
@@ -54,7 +116,7 @@
     const disconnect = AudioNode.prototype.disconnect;
     const outputs = new Map();
     let level = 1, edges = null;
-    let eq = null, eqRevision = 0;
+    let eq = null, eqRevision = 0, space = 0;
     const frequencies = [31,63,125,250,500,1000,2000,4000,8000,16000];
     let speed = 1, media = null;
     function setSpeed(element) {
@@ -132,14 +194,14 @@
             return;
         }
         try {
-            if (eq && !path.filters) installFilters(path);
-            path.processor.port.postMessage({level,eq:!!eq});
+            if (eq && !space && !path.filters) installFilters(path);
+            path.processor.port.postMessage({level,eq:!!eq,space,revision:eqRevision});
             if (path.filters && path.applied !== eqRevision) {
                 const now = path.input.context.currentTime;
                 path.trim.gain.setTargetAtTime(eq ? Math.pow(10,eq[0]/20) : 1, now, .012);
                 path.filters.forEach((f,i)=>f.gain.setTargetAtTime(eq ? eq[i+1] : 0,now,.012));
                 path.applied = eqRevision;
-                if (eq) parent.postMessage({npEqApplied:eqRevision},app);
+                if (eq && !space) parent.postMessage({npEqApplied:eqRevision},app);
             }
         } catch { path.fallback(); }
     }
@@ -168,6 +230,10 @@
             const processor = new AudioWorkletNode(context, 'napovtore-limiter', {
                 channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [2]
             });
+            processor.port.onmessage = e => {
+                if (space && e.data.applied===eqRevision && !path.failed)
+                    parent.postMessage({npEqApplied:eqRevision,npSpaceDelta:e.data.delta},app);
+            };
             path.fallback = processor.onprocessorerror = fallback;
             path.processor = processor;
             connect.call(processor, destination);
@@ -216,6 +282,10 @@
 
     window.addEventListener('message', e => {
         if (e.source !== parent || e.origin !== app) return;
+        if (e.data?.npResetSpace === true) {
+            for (const path of outputs.values()) path.processor?.port.postMessage({resetSpace:true});
+            return;
+        }
         if (e.data?.npSample === true) {
             for (const path of outputs.values()) path.sample?.();
             return;
@@ -235,6 +305,9 @@
             const values=e.data.npEq;
             if (values!==null && (!Array.isArray(values) || values.length!==11 ||
                 !values.every(v=>Number.isFinite(v) && Math.abs(v)<=12))) return;
+            const percent=e.data.npSpace;
+            if (!Number.isInteger(percent) || percent<0 || percent>100) return;
+            space=values ? percent/100 : 0;
             eq = values;
             eqRevision = e.data.npEqRevision;
         } else if (Number.isFinite(e.data?.npGain)) {

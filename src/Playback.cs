@@ -115,6 +115,7 @@ public partial class MainWindow
                 finally { if (openingFile==opening) openingFile=null; }
                 if(id!=turn||closed){clip.Dispose();return;}
                 source=clip;clip.Repeat=repeat;clip.Gain=(float)(Volume.Percent*.01);
+                clip.SetSpace(eq.ActiveSpace);
                 if (Speed!=1) clip.SetSpeed(Speed);
                 var dev=new WasapiPlayerBuilder().WithSharedMode().WithLatency(55).Build();
                 output=dev;dev.Init(clip);dev.PlaybackStopped+=Stopped;dev.Play();
@@ -182,15 +183,24 @@ public partial class MainWindow
         running=false;ended=true;UpdateButtons();
         if(current==null)return;
         EndListening(finished:true);
-        if(repeat){Seek(0);Resume();}
-        else if(InWave || queue.IndexOf(current)+1<queue.Count)Move(1);
+        Move(0);
     }
-    void Move(int by)
+    void Move(int by) => _=AdvanceQueue(by);
+    async Task AdvanceQueue(int by)
     {
-        if(current==null||queue.Count==0)return;
-        if (InWave) { _ = MoveWave(by); return; }
-        int n=(queue.IndexOf(current)+by+queue.Count)%queue.Count;
-        _=PlayItem(queue[n],false);
+        if (current==null) return;
+        var session = InWave ? wave : null;
+        int target = RustCore.Next(queue,current,by,repeat,session?.Mix.Unavailable);
+        switch (target)
+        {
+            case RustCore.Stop: return;
+            case RustCore.Replay: Seek(0); Resume(); return;
+            case RustCore.Restart: Seek(0); return;
+            case RustCore.Refill:
+                if (session!=null && !session.Waiting) await AdvanceAfterRefill(session);
+                return;
+            default: await PlayItem(queue[target],false); return;
+        }
     }
     void Previous(object sender,RoutedEventArgs e)=>Move(-1);
     void Forward(object sender,RoutedEventArgs e)=>Move(1);

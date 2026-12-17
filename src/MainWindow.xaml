@@ -245,7 +245,7 @@
                     <Button x:Name="LyricsButton" Style="{StaticResource HeaderAction}" Click="ToggleLyrics" Content="歌詞"
                             ToolTip="Текст песни и караоке" AutomationProperties.Name="Текст песни и караоке"/>
                     <Button x:Name="EqButton" Style="{StaticResource HeaderAction}" Click="ToggleEqualizer" Content="音質"
-                            ToolTip="Эквалайзер SoundCloud" AutomationProperties.Name="Эквалайзер SoundCloud"/>
+                            ToolTip="Эквалайзер и объёмный звук" AutomationProperties.Name="Эквалайзер и объёмный звук"/>
                     <Button x:Name="AddFileButton" Style="{StaticResource HeaderAction}" Click="Choose" Content="追加"
                             ToolTip="{DynamicResource AddFileText}" AutomationProperties.Name="{DynamicResource AddFileText}"/>
                     <Button x:Name="ThemeButton" Style="{StaticResource HeaderAction}" Click="ToggleThemePicker" Content="外観"
@@ -960,7 +960,7 @@
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Rectangle Width="29" Height="17" Fill="{DynamicResource Hatch}" Margin="0,0,10,0"/>
                             <TextBlock Text="音質調整" FontFamily="{DynamicResource DisplayFace}" FontWeight="Bold" FontSize="20" Foreground="{DynamicResource LabelInk}" VerticalAlignment="Center"/>
-                            <TextBlock Text="SOUNDCLOUD  /  EQ" Style="{StaticResource Micro}" Margin="15,2,0,0" FontSize="13" Foreground="{DynamicResource Neutral}"/>
+                            <TextBlock x:Name="EqSource" Text="SOUNDCLOUD  /  EQ" Style="{StaticResource Micro}" Margin="15,2,0,0" FontSize="13" Foreground="{DynamicResource Neutral}"/>
                         </StackPanel>
                     </DockPanel>
                     <UniformGrid x:Name="EqPresets" Grid.Row="1" Rows="1" Margin="16,0,16,12"/>
@@ -1000,8 +1000,18 @@
                     <DockPanel Grid.Row="3" Margin="18,0">
                         <Button x:Name="EqReset" DockPanel.Dock="Right" Width="90" Height="28" Content="初期化" Click="ResetEq" Foreground="{DynamicResource LabelInk}"
                                 BorderThickness="1" BorderBrush="{DynamicResource Line}" ToolTip="Сбросить пользовательскую настройку до 0 дБ"/>
-                        <TextBlock Text="ダブルクリックでリセット     /     ホイールで微調整" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource Quiet}"
+                        <TextBlock x:Name="EqHint" Text="ダブルクリックでリセット     /     ホイールで微調整" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource Quiet}"
                                    ToolTip="Двойной щелчок сбрасывает одну полосу. Колесо меняет усиление с шагом 0,5 дБ."/>
+                        <DockPanel x:Name="EqSpace" Visibility="Collapsed" Margin="0,0,20,0">
+                            <TextBlock Text="SPACE" Style="{StaticResource Micro}" FontSize="13" Width="80" TextAlignment="Center"/>
+                            <TextBlock x:Name="SpaceValue" DockPanel.Dock="Right" FontFamily="{DynamicResource DataFace}"
+                                       Foreground="{DynamicResource Accent}" FontWeight="SemiBold" FontSize="14" TextAlignment="Right"
+                                       VerticalAlignment="Center" Width="60"/>
+                            <Slider x:Name="SpaceSlider" Minimum="0" Maximum="100" TickFrequency="1" SmallChange="1" LargeChange="10"
+                                    IsMoveToPointEnabled="True" IsSnapToTickEnabled="True" Cursor="Hand" VerticalAlignment="Center"
+                                    PreviewMouseWheel="StepFx" PreviewMouseDoubleClick="ResetSpace" AutomationProperties.Name="Объёмный звук, интенсивность в процентах"
+                                    ToolTip="Ширина стерео и отражения · двойной щелчок возвращает 60%"/>
+                        </DockPanel>
                     </DockPanel>
                 </Grid>
             </Border>

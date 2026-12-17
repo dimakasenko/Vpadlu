@@ -118,7 +118,7 @@ public partial class MainWindow
 
     async void RandomTrack(object sender,RoutedEventArgs e)
     {
-        if (InWave) { await MoveWave(1); return; }
+        if (InWave) { await AdvanceQueue(1); return; }
         await ShowTab("Wave",true);
         if (!closed && tab=="Wave" && InWave) await ShowTab("Home");
     }
@@ -270,7 +270,7 @@ public partial class MainWindow
     internal bool Sampling => source?.Tap!=null || widget.MeterEnabled;
 
     bool CanDisplay => !closed && IsVisible && !VisualsSuspended &&
-        SystemParameters.ClientAreaAnimation && (EqOverlay.IsVisible ? current?.FilePath==null : !LyricPage.IsVisible && (FullScope.IsVisible || LargeScope.IsVisible));
+        SystemParameters.ClientAreaAnimation && (EqOverlay.IsVisible || (!LyricPage.IsVisible && (FullScope.IsVisible || LargeScope.IsVisible)));
 
     void UpdateAnalysis()
     {
@@ -332,7 +332,7 @@ public partial class MainWindow
     {
         if (EqOverlay.IsVisible)
         {
-            EqMeter.Show(current?.FilePath==null ? Spectrum : null);
+            EqMeter.Show(current==null ? null : Spectrum);
             return;
         }
         MusicSpectrum? signal = current==null ? null : Spectrum;

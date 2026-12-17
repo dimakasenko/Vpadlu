@@ -38,22 +38,13 @@ public partial class MainWindow
     {
         try
         {
-            var settings=File.ReadAllLines(SettingsFile);
-            theme=settings.FirstOrDefault() switch {
-                "Classic" or "Modern" => PlayerTheme.Modern,
-                "Mono" => PlayerTheme.Mono,
-                _ => PlayerTheme.EvaOriginal
-            };
-            if (settings.Length>1 && TryHex(settings[1],out var saved)) monoColor=saved;
-            void ReadLevels(int line,int[] target)
+            if (RustCore.Appearance(File.ReadAllText(SettingsFile)) is {} settings)
             {
-                if (line>=settings.Length) return;
-                var levels=settings[line].Split(',');
-                for (int i=0;i<Math.Min(levels.Length,target.Length);i++)
-                    if (int.TryParse(levels[i],out int amount) && amount is >=0 and <=100) target[i]=amount;
+                theme=(PlayerTheme)settings.Theme;
+                if (TryHex(settings.Color,out var saved)) monoColor=saved;
+                settings.Grain.CopyTo(grainLevels,0);
+                settings.Glow.CopyTo(glowLevels,0);
             }
-            ReadLevels(2,grainLevels);
-            ReadLevels(3,glowLevels);
         }
         catch (Exception ex) when (StorageError(ex)) { }
         previewColor=monoColor;
@@ -63,8 +54,9 @@ public partial class MainWindow
     {
         try
         {
-            Directory.CreateDirectory(folder);
-            File.WriteAllLines(SettingsFile,[theme.ToString(),Hex(monoColor),string.Join(",",grainLevels),string.Join(",",glowLevels)]);
+            var text=string.Join(Environment.NewLine,theme.ToString(),Hex(monoColor),
+                string.Join(",",grainLevels),string.Join(",",glowLevels),"");
+            RustCore.SaveText(SettingsFile,text);
         }
         catch (Exception ex) when (StorageError(ex)) { Notify("Не удалось сохранить оформление."); }
     }

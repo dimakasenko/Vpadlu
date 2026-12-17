@@ -4,6 +4,11 @@
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <UseWPF>true</UseWPF>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CoreDir>$(MSBuildProjectDirectory)\..\native</CoreDir>
+    <RustTools>$(MSBuildProjectDirectory)\..\build\rust-tools</RustTools>
+    <CargoCommand>cargo</CargoCommand>
+    <CargoEnvironment Condition="Exists('$(RustTools)\cargo\bin\cargo.exe')">CARGO_HOME=$(RustTools)\cargo;RUSTUP_HOME=$(RustTools)\rustup;PATH=$(RustTools)\cargo\bin%3B$(PATH.Replace(';','%3B'))</CargoEnvironment>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Vpadlu</AssemblyName>
@@ -18,11 +23,17 @@
     <ApplicationIcon>Loop.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(VpadluPortable)' == 'true'">
+    <SelfContained>true</SelfContained>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DefineConstants>$(DefineConstants);VPADLU_PORTABLE</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="YamlDotNet" Version="18.1.1" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" /><PackageReference Include="NAudio" Version="3.3.0" /><PackageReference Include="SoundTouch.Net" Version="2.3.2" />
     <Resource Include="Loop.ico" /><EmbeddedResource Include="NAudio.LICENSE.txt" />
     <EmbeddedResource Include="Lyrics.LICENSE.txt" />
+    <EmbeddedResource Include="Rust.LICENSE.txt" />
     <Resource Include="Fonts/*.ttf" />
     <EmbeddedResource Include="SoundTouch.LICENSE.txt" />
     <EmbeddedResource Include="Fonts/*-OFL.txt" />
@@ -31,4 +42,12 @@
     <EmbeddedResource Include="WebView2.NOTICE.txt" />
     <InternalsVisibleTo Include="PlayerTests" />
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="$(CoreDir)\target\release\vpadlu_core.dll" Link="vpadlu_core.dll"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildRustCore" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true' and '$(MSBuildProjectName)' == 'Vpadlu'">
+    <Exec WorkingDirectory="$(CoreDir)" EnvironmentVariables="$(CargoEnvironment)"
+          Command="$(CargoCommand) build --release --locked --target-dir target" />
+  </Target>
 </Project>

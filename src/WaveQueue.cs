@@ -36,9 +36,7 @@ internal sealed class WaveTaste
         if (Recent.Count > 500) Recent.RemoveRange(500, Recent.Count - 500);
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(Recent));
-            File.Move(file + ".tmp", file, true);
+            RustCore.SaveJson(file, Recent);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
@@ -90,22 +88,27 @@ internal sealed class WaveQueue(WaveTaste taste)
             excluded.Add(e.Link);
             titles.Add(Key(e.Artist, e.Name));
         }
-        // Rotate between favourite tracks and discoveries the listener stayed for.
-        // A skip never becomes the source of the next station.
-        var skipped = taste.Recent.Where(e => e.Rating < 0).Select(e => e.Link).ToHashSet();
-        var choices = taste.Recent.Where(e => e.Rating > 0).Select(e => e.Link).Take(15)
-            .Concat(roots).Concat(taste.Recent.Where(e => e.Rating == 0).Select(e => e.Link).Take(5))
-            .Distinct().Where(link => !queried.Contains(link) && !skipped.Contains(link) && !Unavailable.Contains(link)).ToList();
-        if (choices.Count == 0)
+        // Treat URLs as opaque IDs. Do not copy URLs or profile metadata to
+        // the selector or send them anywhere outside this process.
+        var links = new List<string>();
+        var ids = new Dictionary<string,int>(StringComparer.Ordinal);
+        int Id(string link)
         {
-            // When the listener skips through every suggestion, branch out via
-            // a still unplayed recommendation instead of looping the same queue.
-            choices = pool.Keys.Where(link => !excluded.Contains(link) && !queried.Contains(link)).ToList();
+            if (ids.TryGetValue(link,out var id)) return id;
+            links.Add(link);
+            ids.Add(link,id=links.Count-1);
+            return id;
         }
-        if (choices.Count == 0) return null;
-        var seed = choices[Random.Shared.Next(choices.Count)];
-        var positive = taste.Recent.FirstOrDefault(e => e.Rating > 0 && choices.Contains(e.Link));
-        if (positive != null && Random.Shared.Next(3) != 0) seed = positive.Link;
+        var history=taste.Recent.Select(e=>new[]{Id(e.Link),e.Rating}).ToArray();
+        var sources=roots.Select(Id).ToArray();
+        var reserve=pool.Keys.Where(link=>!excluded.Contains(link)).Select(Id).ToArray();
+        int? chosen=RustCore.SelectStation(new {
+            history, roots=sources, reserve,
+            blocked=links.Where(link=>queried.Contains(link) || Unavailable.Contains(link)).Select(link=>ids[link]),
+            seed=Random.Shared.NextInt64()
+        });
+        if (chosen==null) return null;
+        var seed=links[chosen.Value];
         queried.Add(seed);
         excluded.Add(seed);
         pool.Remove(seed);
@@ -126,19 +129,29 @@ internal sealed class WaveQueue(WaveTaste taste)
 
     internal int Append(int count)
     {
-        var recent = taste.Recent.Take(60).GroupBy(e => e.Artist, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => Math.Clamp(g.Sum(e => e.Rating), -3, 3), StringComparer.OrdinalIgnoreCase);
         int before = Tracks.Count;
-        while (count-- > 0)
+        var available = pool.Values.Where(s => !IsExcluded(s)).ToArray();
+        if (count > 0 && available.Length > 0)
         {
-            var artists = Tracks.TakeLast(4).Select(t => t.Artist).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var item = pool.Values.Where(s => !IsExcluded(s))
-                .MaxBy(s => Random.Shared.NextDouble() * Math.Pow(1.7, recent.GetValueOrDefault(s.Artist))
-                    * (artists.Contains(s.Artist) ? 0.025 : 1));
-            if (item == null) break;
-            pool.Remove(item.Link);
-            Exclude([item]);
-            Tracks.Add(item);
+            // Keep the original OrdinalIgnoreCase identity rules. Only send
+            // integer IDs to the native selector, never profile URLs or artwork.
+            var ids = new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+            int Id(string name)
+            {
+                if (!ids.TryGetValue(name, out int id)) ids.Add(name, id=ids.Count);
+                return id;
+            }
+            var selected = RustCore.SelectWave(new {
+                history = taste.Recent.Take(60).Select(e => new[] {Id(e.Artist), e.Rating}),
+                previous = Tracks.TakeLast(4).Select(t => Id(t.Artist)),
+                pool = available.Select(s => new[] {Id(s.Artist), Id(Key(s.Artist,s.Name))}),
+                limit = count, seed = Random.Shared.NextInt64()
+            });
+            foreach (int i in selected)
+            {
+                Exclude([available[i]]);
+                Tracks.Add(available[i]);
+            }
         }
         foreach (var key in pool.Where(p => IsExcluded(p.Value)).Select(p => p.Key).ToArray()) pool.Remove(key);
         return Tracks.Count - before;

@@ -100,12 +100,18 @@ internal sealed partial class Library : IDisposable
         this.folder=folder;
         idle.Tick += (_, _) => ReleaseIdle();
     }
-    internal Task<CoreWebView2Environment> BrowserEnvironment()
+    internal Task<CoreWebView2Environment> BrowserEnvironment(bool lyrics=false)
     {
-        if(environment==null || environment.IsFaulted)
-            environment=CoreWebView2Environment.CreateAsync(userDataFolder:Path.Combine(folder,"Site"),
-                options:new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required"));
-        return environment;
+        if (environment!=null && !environment.IsFaulted) return environment;
+        string site=Path.Combine(folder,"Site");
+        // Site is also the startup signal for SoundCloud account discovery.
+        // Looking up local lyrics must not enable that feature on next launch.
+        if (lyrics && !Directory.Exists(site))
+            return CoreWebView2Environment.CreateAsync(userDataFolder:Path.Combine(folder,"Genius"));
+        var created=CoreWebView2Environment.CreateAsync(userDataFolder:site,
+            options:new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required"));
+        if (!lyrics) environment=created;
+        return created;
     }
     // Start the runtime while the user types. No page or request until Enter.
     internal async Task PrepareSearch()
@@ -119,7 +125,7 @@ internal sealed partial class Library : IDisposable
         }
         catch (Exception) { /* Navigation retries with the normal error UI. */ }
     }
-    internal static void Limit(CoreWebView2 view)
+    internal static void Limit(CoreWebView2 view, Func<string,bool>? allow = null)
     {
         view.Settings.IsPasswordAutosaveEnabled=false;
         view.Settings.IsGeneralAutofillEnabled=false;
@@ -129,7 +135,7 @@ internal sealed partial class Library : IDisposable
         view.DownloadStarting+=(_,args)=>args.Cancel=true;
         view.PermissionRequested+=(_,args)=>args.State=CoreWebView2PermissionState.Deny;
         view.LaunchingExternalUriScheme+=(_,args)=>args.Cancel=true;
-        view.NavigationStarting+=(_,args)=>{if(!Links.Trusted(args.Uri)) args.Cancel=true;};
+        view.NavigationStarting+=(_,args)=>{if(!(allow ?? Links.Trusted)(args.Uri)) args.Cancel=true;};
         view.NewWindowRequested+=(_,args)=>args.Handled=true;
     }
     readonly SemaphoreSlim mutex=new(1,1);
@@ -279,15 +285,14 @@ internal sealed partial class Library : IDisposable
                 page!.IsVisible=true;
                 await core.ExecuteScriptAsync(ScrollDown);
             }
-            var list=new List<SongItem>();
+            var list=new RustCore.CollectionPage();
             string? snapshot=null;
-            int last=-1,steady=0;
+            var scan = new RustCore.PageScan(mode,more,knownCount);
             var js=ReadList.Replace("EXPECTED",JsonSerializer.Serialize(Uri.UnescapeDataString(route.Split('?')[0])))
                 .Replace("MODE",JsonSerializer.Serialize(mode));
-            int limit = mode=="detail" ? 34 : 24;
-            for(int step=0;step<limit;step++)
+            for(int step=0;step<scan.Limit;step++)
             {
-                if (step!=0 || more) await Task.Delay(steady==0 ? 240 : 180,token);
+                if (step!=0 || more) await Task.Delay(scan.Delay,token);
                 if(core!.Source.StartsWith(Links.Origin+"/signin")) throw new UnauthorizedAccessException();
                 string raw=await core.ExecuteScriptAsync(js);
                 token.ThrowIfCancellationRequested();
@@ -296,7 +301,7 @@ internal sealed partial class Library : IDisposable
                 {
                     // Still loading on a slow connection. Keep the normal read
                     // budget after load, bounded even if a resource never ends.
-                    limit=Math.Min(100,limit+1);
+                    scan.Observe(step,-1,false);
                     continue;
                 }
                 // A stable list is sampled multiple times before a read completes.
@@ -304,27 +309,15 @@ internal sealed partial class Library : IDisposable
                 if (raw!=snapshot)
                 {
                     snapshot=raw;
-                    var items=JsonSerializer.Deserialize<List<SongItem>>(raw)??new();
-                    var seen=new HashSet<string>();
-                    items.RemoveAll(item=>!Links.Trusted(item.Link) || string.IsNullOrWhiteSpace(item.Name) || !seen.Add(item.Link));
-                    list=items;
+                    list.Read(raw);
                 }
                 // A cold page starts at the top. Scroll through previously
                 // loaded rows before deciding that there is no next page.
-                if (more && list.Count > 0 && list.Count <= knownCount && list.Count > last)
-                {
-                    await core.ExecuteScriptAsync(ScrollDown);
-                    limit = Math.Max(limit, Math.Min(120, step + 16));
-                }
-                if(list.Count>0 && list.Count==last) steady++; else steady=0;
-                if(steady>=(more?8:mode=="search"?2:4)&& (list.Any(v=>v.Artwork.Length>0) || steady>9))break;
-                last=list.Count;
+                var action=scan.Observe(step,list.Count,list.HasArtwork);
+                if (action==RustCore.PageAction.Scroll) await core.ExecuteScriptAsync(ScrollDown);
+                if (action==RustCore.PageAction.Done) break;
             }
-            foreach(var item in list)
-            {
-                if(!Uri.TryCreate(item.Artwork,UriKind.Absolute,out var art)||art.Scheme!="https"||!art.Host.EndsWith(".sndcdn.com",StringComparison.OrdinalIgnoreCase)) item.Artwork="";
-            }
-            return list;
+            return list.Tracks();
         }
         finally { FinishRead(); }
     }

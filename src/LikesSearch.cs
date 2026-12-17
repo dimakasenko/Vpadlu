@@ -13,27 +13,52 @@ public partial class MainWindow
     internal IEnumerable<SongItem> VisibleTracks=>InLikes && Rows.ItemsSource is SongItem[] shown ? shown : rows;
 
     static string FoldLike(string text)=>text.Normalize(NormalizationForm.FormKC).ToLowerInvariant().Replace('ё','е');
-    // Weak keys let evicted tracks leave memory together with the search index.
-    sealed record SearchText(string Artist,string Title,string Folded);
-    static readonly ConditionalWeakTable<SongItem,SearchText> searchText=new();
-
-    static string Searchable(SongItem song)
+    // One compact UTF-8 block per list. Reuse it across keystrokes, including
+    // the output buffer. Rebuild only if a page or the metadata changes.
+    sealed class LikesIndex
     {
-        if (searchText.TryGetValue(song,out var index) && index.Artist==song.Artist && index.Title==song.Name)
-            return index.Folded;
-        string folded=FoldLike(song.Artist+" "+song.Name);
-        searchText.AddOrUpdate(song,new(song.Artist,song.Name,folded));
-        return folded;
+        (string Artist, string Title)[] entries = [];
+        readonly System.Buffers.ArrayBufferWriter<byte> text = new();
+        int[] ends = [], matches = [];
+
+        bool Current(List<SongItem> songs)
+        {
+            if (entries.Length != songs.Count) return false;
+            for (int i=0; i<songs.Count; i++)
+                if (entries[i] != (songs[i].Artist, songs[i].Name)) return false;
+            return true;
+        }
+
+        internal SongItem[] Find(List<SongItem> songs, string query)
+        {
+            if (!Current(songs))
+            {
+                text.ResetWrittenCount();
+                entries = new (string,string)[songs.Count];
+                ends = new int[songs.Count];
+                matches = new int[songs.Count];
+                for (int i=0; i<songs.Count; i++)
+                {
+                    var song = songs[i];
+                    entries[i] = (song.Artist, song.Name);
+                    var value = FoldLike(song.Artist+" "+song.Name);
+                    int n = Encoding.UTF8.GetBytes(value, text.GetSpan(Encoding.UTF8.GetMaxByteCount(value.Length)));
+                    text.Advance(n);
+                    ends[i] = text.WrittenCount;
+                }
+            }
+            int count = RustCore.Filter(text.WrittenSpan, ends, Encoding.UTF8.GetBytes(FoldLike(query)), matches);
+            var result = new SongItem[count];
+            for (int i=0; i<count; i++) result[i] = songs[matches[i]];
+            return result;
+        }
     }
+
+    static readonly ConditionalWeakTable<List<SongItem>,LikesIndex> searchText = new();
     internal static SongItem[] FindLikedTracks(List<SongItem> songs,string query)
     {
-        var words=FoldLike(query).Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length==0) return songs.ToArray();
-        return songs.Where(song=>{
-            var text=Searchable(song);
-            foreach (var word in words) if (!text.Contains(word,StringComparison.Ordinal)) return false;
-            return true;
-        }).ToArray();
+        if (songs.Count == 0 || string.IsNullOrWhiteSpace(query)) return songs.ToArray();
+        return searchText.GetValue(songs, static _ => new LikesIndex()).Find(songs,query);
     }
 
     void ClearLikesFilter(object sender,RoutedEventArgs e)

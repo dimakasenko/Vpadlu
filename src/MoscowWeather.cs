@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net.Http;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Navigation;
 using System.Windows.Threading;
@@ -19,61 +18,35 @@ internal static class MoscowWeather
     internal static DateTimeOffset EndOfHour(DateTimeOffset now) =>
         DateTimeOffset.FromUnixTimeSeconds((now.ToUnixTimeSeconds()/3600+1)*3600).ToOffset(TimeSpan.FromHours(3));
 
-    internal static Conditions? ParseCurrent(JsonElement root,DateTimeOffset now)
+    internal static Conditions? ParseCurrent(byte[] data,DateTimeOffset now)
     {
-        if (!root.TryGetProperty("current",out var data) ||
-            !data.TryGetProperty("time",out var stamp) || !stamp.TryGetInt64(out long time) ||
-            !data.TryGetProperty("temperature_2m",out var temp) || temp.ValueKind!=JsonValueKind.Number ||
-            !temp.TryGetDouble(out double degrees) || degrees is < -80 or > 65) return null;
-        var measured=DateTimeOffset.FromUnixTimeSeconds(time).ToOffset(TimeSpan.FromHours(3));
-        if (measured<now.AddMinutes(-90) || measured>now.AddMinutes(15)) return null;
-        string description=data.TryGetProperty("weather_code",out var code) && code.ValueKind==JsonValueKind.Number && code.TryGetInt32(out int wmo)
-            ? wmo switch
-            {
+        if (RustCore.Weather(data,now,false) is not {} report) return null;
+        var measured=DateTimeOffset.FromUnixTimeSeconds(report.Time).ToOffset(TimeSpan.FromHours(3));
+        string description=report.Second switch
+        {
                 0 or 1 => "晴れ", 2 or 3 => "曇り", 45 or 48 => "霧",
                 >=51 and <=55 => "霧雨", 56 or 57 or 66 or 67 => "着氷性雨",
                 61 or 63 or 80 or 81 => "雨", 65 or 82 => "大雨",
                 71 or 73 or 77 or 85 => "雪", 75 or 86 => "大雪",
                 >=95 and <=99 => "雷雨", _ => ""
-            } : "";
-        return new((int)Math.Round(degrees,MidpointRounding.AwayFromZero),description,measured);
+        };
+        return new(report.First,description,measured);
     }
 
-    internal static Chances? ParseChances(JsonElement root,DateTimeOffset now)
+    internal static Chances? ParseChances(byte[] data,DateTimeOffset now)
     {
-        // Accumulations are labelled by the END of the preceding hour.
-        var until=EndOfHour(now);
-        var hourly=root.GetProperty("hourly");
-        int index=Array.FindIndex(hourly.GetProperty("time").Deserialize<long[]>() ?? [],
-            t=>t==until.ToUnixTimeSeconds());
-        if (index<0) return null;
-        int valid=0,snow=0,rain=0;
-        foreach (var column in hourly.EnumerateObject())
-        {
-            if (column.Name!="rain" && !column.Name.StartsWith("rain_member",StringComparison.Ordinal)) continue;
-            if (!hourly.TryGetProperty("snowfall"+column.Name[4..],out var flakes)) continue;
-            static decimal? Amount(JsonElement values,int i) =>
-                values.ValueKind==JsonValueKind.Array && i<values.GetArrayLength() &&
-                values[i].ValueKind==JsonValueKind.Number && values[i].TryGetDecimal(out var n) && n>=0 ? n : null;
-            if (Amount(column.Value,index) is not decimal mm || Amount(flakes,index) is not decimal cm) continue;
-            valid++;
-            // Count each type separately. Mixed precipitation can contribute to both.
-            if (mm>=.1m) rain++;
-            if (cm>=.07m) snow++;
-        }
-        int Percent(int hits) => (int)Math.Round(hits*100d/valid,MidpointRounding.AwayFromZero);
-        return valid>=20 ? new(Percent(snow),Percent(rain),until) : null;
+        if (RustCore.Weather(data,now,true) is not {} report) return null;
+        return new(report.First,report.Second,DateTimeOffset.FromUnixTimeSeconds(report.Time).ToOffset(TimeSpan.FromHours(3)));
     }
 
-    static async Task<T?> Fetch<T>(string url,Func<JsonElement,DateTimeOffset,T?> parse,CancellationToken token) where T:class
+    static async Task<T?> Fetch<T>(string url,Func<byte[],DateTimeOffset,T?> parse,CancellationToken token) where T:class
     {
         try
         {
             byte[] data=await Client.GetByteArrayAsync(url,token).ConfigureAwait(false);
-            using var doc=JsonDocument.Parse(data);
-            return parse(doc.RootElement,DateTimeOffset.UtcNow);
+            return parse(data,DateTimeOffset.UtcNow);
         }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or
             InvalidOperationException or KeyNotFoundException or ArgumentOutOfRangeException) { return null; }
     }
 

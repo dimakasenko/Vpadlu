@@ -1,19 +1,14 @@
-using NAudio.Dsp;
-
 namespace NaPovtore;
 
 // One writer (WASAPI), one reader (worker). Never wait for the UI or run
 // an FFT on the render thread. A detached tap can't update the next song.
-internal sealed class LocalSpectrum(int sampleRate, int channels)
+internal sealed class LocalSpectrum(int sampleRate, int channels) : IDisposable
 {
     const int Size = 4096, Capacity = Size * 4;
     readonly float[] left = new float[Capacity];
     readonly float[]? right = channels>1 ? new float[Capacity] : null;
-    readonly float[] input = new float[Size], db = new float[MusicSpectrum.Count];
-    readonly Complex[] bins = new Complex[Size/2+1];
-    readonly FftProcessor fft = new(Size, FftWindowType.Hann);
-    readonly int[] edges = MusicSpectrum.Edges.Select(hz=>
-        Math.Clamp((int)Math.Ceiling(hz*(double)Size/sampleRate),1,Size/2+1)).ToArray();
+    readonly float[] input = new float[channels > 1 ? 2 * Size : Size], db = new float[MusicSpectrum.Count];
+    readonly RustCore.FftPlan fft = new(sampleRate);
     long published, consumed;
     Task<bool>? pending;
 
@@ -35,29 +30,24 @@ internal sealed class LocalSpectrum(int sampleRate, int channels)
         if (end==consumed) return false;
         int offset = (int)(end-Size) & (Capacity-1);
         int n = Math.Min(Size,Capacity-offset);
-        Array.Fill(db,-200f);
-        void AnalyzeChannel(float[] ring)
+        void CopyChannel(float[] ring, int start)
         {
-            Array.Copy(ring,offset,input,0,n);
-            if (n<Size) Array.Copy(ring,0,input,n,Size-n);
-            fft.RealForward(input,bins);
-            int k = edges[0];
-            for (int band=0; band<db.Length; band++)
-            {
-                int stop = edges[band+1];
-                float peak=0;
-                for (; k<stop; k++)
-                {
-                    var c=bins[k];
-                    peak=Math.Max(peak,c.X*c.X+c.Y*c.Y);
-                }
-                if (peak>0 && float.IsFinite(peak)) db[band]=Math.Max(db[band],10*MathF.Log10(peak));
-            }
+            Array.Copy(ring,offset,input,start,n);
+            if (n<Size) Array.Copy(ring,0,input,start+n,Size-n);
         }
-        AnalyzeChannel(left);
-        if (right!=null) AnalyzeChannel(right);
+        CopyChannel(left,0);
+        if (right!=null) CopyChannel(right,Size);
         consumed=end;
-        return Volatile.Read(ref published)-end <= Capacity-Size;
+        return Volatile.Read(ref published)-end <= Capacity-Size && fft.Analyze(input,db);
+    }
+
+    // Poll and detach both run on the dispatcher. Write only touches the
+    // managed ring, so disposal never blocks the audio thread.
+    public void Dispose()
+    {
+        if (pending is { IsCompleted:false } worker)
+            _ = worker.ContinueWith(_ => fft.Dispose(), TaskScheduler.Default);
+        else fft.Dispose();
     }
 
     internal void Poll(MusicSpectrum display)
@@ -74,94 +64,40 @@ internal sealed class MusicSpectrum
 {
     internal const int Count=16, Groups=6, HistoryLength=120;
     internal static readonly int[] Edges=[24,48,72,100,145,200,290,415,600,860,1250,1800,2660,4000,6200,9600,16500];
-    static readonly int[] Boundaries=[0,3,6,9,11,14,16];
     internal static readonly string[] Names=["24–100","100–290","290–860","860–1.8k","1.8–6.2k","6.2–16k"];
-    internal readonly float[] Bands=new float[Count], Levels=new float[Groups];
-    readonly float[] target=new float[Count];
-    readonly float[,] history=new float[Groups,HistoryLength];
-    int head;
-    long received, advanced, sampled;
-    float reference=-200, slowBass;
-    internal float Beat { get; private set; }
-    internal float Energy { get; private set; }
+    RustCore.Meter meter = new() { Reference=-200 };
+    internal ReadOnlySpan<float> Bands => meter.Bands;
+    internal ReadOnlySpan<float> Levels => meter.Levels;
+    internal float Beat => meter.Beat;
+    internal float Energy => meter.Energy;
     internal int Frames { get; private set; }
-    internal int HistoryVersion { get; private set; }
-    internal float Past(int channel,int index) => history[channel,(head+index)%HistoryLength];
+    internal int HistoryVersion => meter.Version;
+    internal float Past(int channel,int index) => meter.History[((meter.Head+index)%HistoryLength)*Groups+channel];
 
     internal void Reset()
     {
-        Array.Clear(history);
-        Silence();
-        head=Frames=0;
-        received=sampled=advanced=0;
-        ResetReference();
+        meter = new() { Reference=-200, Version=meter.Version+1 };
+        Frames=0;
     }
 
     internal void Silence()
     {
-        Array.Clear(Bands);
-        Array.Clear(Levels);
-        Array.Clear(target);
-        Energy=Beat=slowBass=0;
-        sampled=0;
-        HistoryVersion++;
+        meter.Bands=default;
+        meter.Levels=default;
+        meter.Target=default;
+        meter.Energy=meter.Beat=meter.SlowBass=0;
+        meter.Sampled=0;
+        meter.Version++;
     }
 
-    internal void ResetReference() => reference=-200;
+    internal void ResetReference() => meter.Reference=-200;
 
     internal void Accept(ReadOnlySpan<float> magnitudes)
     {
-        long now=Environment.TickCount64;
-        float peak=-200;
-        foreach(float db in magnitudes) peak=Math.Max(peak,db);
-        if (peak < -165) Array.Clear(target);
-        else
-        {
-            // Track the recent ceiling slowly so that dynamics survive, including
-            // when the widget attenuates audio before our branch.
-            reference=Math.Max(peak, reference-Math.Clamp(now-received,0,200)*.003f);
-            for (int i=0;i<Count;i++)
-                target[i]=Math.Clamp((magnitudes[i]-reference+51+i*.65f)/58,0,1);
-        }
-        received=now;
+        if (magnitudes.Length!=Count) throw new ArgumentException(nameof(magnitudes));
+        RustCore.Update(ref meter,true,magnitudes);
         Frames++;
     }
 
-    internal void Advance(bool playing)
-    {
-        long now=Environment.TickCount64;
-        float dt=Math.Clamp(now-advanced,1,1000)*.001f;
-        advanced=now;
-        if (!playing || now-received>200) Array.Clear(target);
-        float attack=1-MathF.Exp(-dt/.028f), release=1-MathF.Exp(-dt/(playing ? .135f : .087f));
-        if (!playing && now-received>540) release=1;
-        Energy=0;
-        for (int i=0;i<Count;i++)
-        {
-            Bands[i]+=(target[i]-Bands[i])*(target[i]>Bands[i] ? attack : release);
-            if (Bands[i]<.003f) Bands[i]=0;
-            Energy=Math.Max(Energy,Bands[i]);
-        }
-        for (int g=0;g<Groups;g++)
-        {
-            float peak=0;
-            for (int i=Boundaries[g];i<Boundaries[g+1];i++) peak=Math.Max(peak,Bands[i]);
-            Levels[g]=peak;
-        }
-        float bass=Levels[0];
-        Beat=Math.Max(Beat*MathF.Exp(-dt/.115f), Math.Clamp((bass-slowBass-.025f)*3.2f,0,1));
-        slowBass+=(bass-slowBass)*(1-MathF.Exp(-dt/.24f));
-        if (Energy==0) Beat=0;
-        if (!playing) { sampled=0; HistoryVersion++; return; }
-        if (sampled==0) sampled=now-100;
-        int steps=(int)Math.Min(HistoryLength,(now-sampled)/100);
-        for (int j=0;j<steps;j++)
-        {
-            for (int g=0;g<Groups;g++) history[g,head]=j==steps-1 ? Levels[g] : 0;
-            head=(head+1)%HistoryLength;
-        }
-        sampled+=steps*100;
-        HistoryVersion+=steps;
-        if (steps==HistoryLength) sampled=now;
-    }
+    internal void Advance(bool playing) => RustCore.Update(ref meter,playing,default);
 }

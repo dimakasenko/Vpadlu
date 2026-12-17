@@ -11,7 +11,7 @@ namespace NaPovtore;
 
 public partial class MainWindow
 {
-    sealed record LyricsResult(SongLyrics? Text);
+    sealed record LyricsResult(SongLyrics? Text,bool Pending=false);
     readonly RecentCache<LyricsResult> sessionLyrics=new(50);
     readonly DispatcherTimer lyricFrame=new(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(33)};
     CancellationTokenSource? lyricRequest;
@@ -23,6 +23,7 @@ public partial class MainWindow
     long clockTick,clockSample,scrollUntil;
     bool centerPending;
     internal int ActiveLyricLine=>lineIndex;
+    internal string? LyricSource=>songText?.Source;
 
     void InitializeLyrics()
     {
@@ -54,6 +55,7 @@ public partial class MainWindow
 
     void HideLyrics()
     {
+        if (lyricsResult?.Pending==true) EndLyrics();
         lyricFrame.Stop();
         LyricPage.Visibility=Visibility.Collapsed;
         LyricRows.Children.Clear();
@@ -87,7 +89,8 @@ public partial class MainWindow
         }
 
         // Wait for this track's actual duration and SoundCloud metadata.
-        if (current!=null && !loading && Seconds>0 && lyricsResult==null && lyricRequest==null && !lyricLookupFailed)
+        if (current!=null && !loading && Seconds>0 && lyricRequest==null && !lyricLookupFailed &&
+            (lyricsResult==null || (lyricsResult.Pending && LyricPage.IsVisible)))
             _=LoadSongLyrics(current,Seconds);
         SyncLyricClock();
         RunLyricFrames();
@@ -97,7 +100,7 @@ public partial class MainWindow
     {
         LyricTitle.Text=lyricSong==null ? "楽曲選択" : lyricSong.Name+"   /   "+lyricSong.Artist;
         string message=lyricSong==null ? "Выбери трек." :
-            lyricsResult!=null ? "Текст не найден." :
+            lyricsResult is {Pending:false} ? "Текст не найден." :
             lyricLookupFailed ? "Не удалось загрузить текст." : "Ищу текст…";
         DisplayLyrics(lyricsResult?.Text,message);
     }
@@ -110,24 +113,44 @@ public partial class MainWindow
         try
         {
             var (artist,title)=LyricsCatalog.Query(track,widget.TrackTitle,widget.TrackArtist);
-            SongLyrics? found=null;
-            if (track.FilePath is {} file)
+            string key=track.FilePath??track.Link;
+            if (lyricsResult==null)
             {
-                var lrc=new FileInfo(Path.ChangeExtension(file,".lrc"));
-                if (lrc.Exists && lrc.Length<=500000)
-                    found=SongLyrics.Parse(await File.ReadAllTextAsync(lrc.FullName,cancel),"LRC");
-            }
-            if (found==null)
-            {
-                found=await Task.Run(async ()=>
+                SongLyrics? initial=null;
+                if (track.FilePath is {} file)
                 {
-                    var candidates=await LyricsCatalog.Search(artist,title,duration,cancel,automatic:true);
-                    return LyricsCatalog.Pick(candidates,artist,title,duration)?.Lyrics;
-                },cancel);
+                    var lrc=new FileInfo(Path.ChangeExtension(file,".lrc"));
+                    if (lrc.Exists && lrc.Length<=500000)
+                        initial=SongLyrics.Parse(await File.ReadAllTextAsync(lrc.FullName,cancel),"LRC");
+                }
+                bool canSearch=artist.Length>0 && title.Length>0 && artist.Length+title.Length<=299;
+                if (initial==null)
+                {
+                    try
+                    {
+                        initial=await Task.Run(async ()=>
+                        {
+                            var candidates=await LyricsCatalog.Search(artist,title,duration,cancel,automatic:true);
+                            return LyricsCatalog.Pick(candidates,artist,title,duration)?.Lyrics;
+                        },cancel);
+                    }
+                    catch (HttpRequestException) when (canSearch && !cancel.IsCancellationRequested) { }
+                }
+                if (cancel.IsCancellationRequested || closed) return;
+                // Local files and synchronized lyrics always win. Delay the more
+                // expensive fallback until the user actually opens the lyrics pane.
+                bool pending=canSearch && initial is not {Source:"LRC"} and not {Timed:true};
+                sessionLyrics[key]=lyricsResult=new(initial,pending);
             }
+
+            if (!lyricsResult.Pending || !LyricPage.IsVisible) return;
+            var plain=lyricsResult.Text;
+            if (plain!=null) ShowCurrentLyrics();
+            var found=await GeniusLyrics.Find(this,lib,artist,title,cancel) ?? plain;
+            cancel.ThrowIfCancellationRequested();
+            found??=await LyricsCatalog.Ovh(artist,title,cancel);
             if (cancel.IsCancellationRequested || closed) return;
-            lyricsResult=new LyricsResult(found);
-            sessionLyrics[track.FilePath??track.Link]=lyricsResult;
+            sessionLyrics[key]=lyricsResult=new(found);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         catch (Exception ex) when (StorageError(ex) || ex is HttpRequestException or JsonException or OperationCanceledException

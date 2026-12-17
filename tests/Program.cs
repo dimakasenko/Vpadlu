@@ -56,6 +56,7 @@ static class Program
         if (args.Contains("--likessearch")) { await TestLikesSearch();return; }
         if (args.Contains("--karaoke")) { await CheckKaraoke(); return; }
         if (args.Contains("--autolyrics")) { await CheckCloudAutoLyrics(); return; }
+        if (args.Contains("--genius")) { await TestGenius(); return; }
         if (args.Contains("--lyriccloud")) { await TestLyricNetwork(); return; }
         if (args.Contains("--eq")) { await CheckEqualizer(); return; }
         if (args.Contains("--eqcloud")) { await CheckCloudEqualizer(); return; }
@@ -68,6 +69,14 @@ static class Program
         if (args.Contains("--paging")) { await CheckPaging(); return; }
         if (args.Contains("--catalog")) { await CheckSearchAndCloudVolume(); return; }
         if (args.Contains("--wave")) { await CheckWave(); return; }
+        if (args.Contains("--rust"))
+        {
+            await CheckWave(localOnly:true);
+            await CheckQuietVolume();
+            await CheckSavedFiles();
+            CheckNativeCore();
+            return;
+        }
         await CheckGlobalKeys();
         if (args.Contains("--keys")) return;
         await CheckQuietVolume();
@@ -230,7 +239,74 @@ static class Program
         finally { w.Close(); }
     }
 
-    static async Task CheckWave()
+    static void CheckNativeCore()
+    {
+        var card=new GeniusLyrics.Card("умрувмае (umruvmae)","кара (punishment)","https://genius.com/Umruvmae-punishment-lyrics");
+        Check(GeniusLyrics.Match("умрувмае","кара",[card,card])==card.Url &&
+              GeniusLyrics.Match("другой","кара",[card])==null &&
+              GeniusLyrics.Match("умрувмае","кара",[card,card with {Url="https://genius.com/Other-lyrics"}])==null &&
+              !GeniusLyrics.SongUrl("https://genius.com.fakesite.invalid/test-lyrics") &&
+              !GeniusLyrics.SongUrl("https://genius.com@untrusted.invalid/test-lyrics") &&
+              !GeniusLyrics.SongUrl("http://genius.com/track-lyrics") &&
+              !GeniusLyrics.SongUrl("https://genius.com/artists/name-lyrics"),
+              "Genius accepts only a unique artist and track on the genuine site");
+        foreach (var file in new[]{"build/Проба 1.wav","build/Проба 2.mp3","build/Тишина.wav"})
+        {
+            using var decoder = new PcmReader(file);
+            var pcm = new float[2048];
+            Check(decoder.Native && decoder.Read(pcm)==pcm.Length, "Rust decoder opened "+file);
+            decoder.Seek(0);
+            var repeat = new float[pcm.Length];
+            Check(decoder.Read(repeat)==repeat.Length && decoder.Native && repeat.SequenceEqual(pcm),
+                "Sample-accurate rewind "+file);
+        }
+        float[] bands=new float[16];
+        Check(RustCore.WidgetEvent("""["position", 0.125]""",bands,out var pos)=="position" && pos==.125 &&
+              RustCore.WidgetEvent("""["spectrum", [0]]""",bands,out _)=="invalidSpectrum",
+              "Native widget clock and rejected malformed spectrum");
+        var page=new RustCore.CollectionPage();
+        page.Read("""
+            [{"Name":"Привет 🎧","Artist":"тест","Link":"https://soundcloud.com/t/1","Artwork":"https://i.sndcdn.com/x","IsLiked":true},
+             {"Name":"duplicate","Link":"https://soundcloud.com/t/1"},
+             {"Name":"Playlist","Link":"https://soundcloud.com/t/sets/2","IsPlaylist":true,"Artwork":"http://outside.test/x"}]
+            """);
+        var listed=page.Tracks();
+        Check(page.Count==2 && page.HasArtwork && listed[0].Name=="Привет 🎧" && listed[0].IsLiked &&
+              listed[1].IsPlaylist && listed[1].Artwork=="","Page projection keeps order, Unicode, flags and trusted art");
+        page.Read("[]");
+        Check(!page.HasArtwork && page.Tracks().Count==0,"Shorter replacement drops stale rows");
+        var scan=new RustCore.PageScan("search",false,0);
+        Check(scan.Observe(0,5,true)==RustCore.PageAction.Wait && scan.Observe(1,5,true)==RustCore.PageAction.Wait &&
+              scan.Observe(2,5,true)==RustCore.PageAction.Done,"Search waits for two stable samples");
+        List<SongItem> queue = [new(){Link="a"}, new(){Link="b"}, new(){Link="c"}];
+        Check(RustCore.Next(queue,queue[2],0,false,null)==RustCore.Stop &&
+              RustCore.Next(queue,queue[2],1,false,null)==0 &&
+              RustCore.Next(queue,queue[2],0,true,null)==RustCore.Replay &&
+              RustCore.Next(queue,queue[0],1,false,["b"])==2 &&
+              RustCore.Next(queue,queue[2],1,false,[])==RustCore.Refill,
+              "Queue actions, station exclusions, end and repeat through native ABI");
+        var song = new SongItem { Name="Далёкий свет", Artist="Тест" };
+        var list = new List<SongItem> { song };
+        Check(MainWindow.FindLikedTracks(list,"далекий").Single()==song, "Normalized UTF-8 search");
+        song.Name="Новое имя";
+        Check(MainWindow.FindLikedTracks(list,"далекий").Length==0 &&
+            MainWindow.FindLikedTracks(list,"имя тест").Single()==song, "Invalidate existing likes index on rename");
+        var text=SongLyrics.Parse("[offset:-10]\n[0:01][0:03]<0:01>🎧 <0:02>Мир","LRC")!;
+        Check(text.Offset==-10 && text.Lines[1].Words[1]==new LyricWord(4000,3,3),"Native LRC uses UTF-16 indices and shifted word times");
+        var path = Path.GetFullPath("build/Проба 1.wav");
+        using var sample=new LoopSource(path) { Gain=1, Repeat=true };
+        var frames=new float[checked((int)sample.Samples*2+10)];
+        Check(sample.Read(frames)==frames.Length && frames.AsSpan(0,10).SequenceEqual(frames.AsSpan(frames.Length-10)),
+            "Two consecutive native wraps in one read");
+        var peaks=sample.Analyze(path,default);
+        Check(peaks.Length==96 && peaks.Max()==1 && peaks.Min()>0, "PCM peak and energy analysis");
+        float[] stereo=[.2f,-.1f,.95f,-.475f];
+        float limiter=RustCore.Gain(stereo,2,3,1,.001f);
+        Check(limiter<1 && stereo[0]==.6f && stereo[2] is >.9f and <.98f && stereo[3]==-stereo[2]/2,
+            "Linked stereo limiter through native ABI");
+    }
+
+    static async Task CheckWave(bool localOnly=false)
     {
         string folder = Path.GetFullPath("build/studioQA/wave-" + Guid.NewGuid());
         Directory.CreateDirectory(folder);
@@ -248,6 +324,7 @@ static class Program
             "Exclude known tracks, profile lists, liked songs and duplicate titles");
         Check(new WaveTaste(folder,"another").Recent.Count == 0, "Separate listening histories per profile");
 
+        if (localOnly) return;
         var guest = new MainWindow(true, folder);
         guest.Show();
         await guest.ShowTab("Wave");
@@ -495,6 +572,47 @@ static class Program
         finally { w.Close(); }
     }
 
+    static async Task TestGenius()
+    {
+        string folder=Path.GetFullPath("build/studioQA/genius-"+Guid.NewGuid());
+        var w=new MainWindow(true,folder);
+        try
+        {
+            w.Show();
+            using var lib=new Library(w.Root,folder);
+            using var stopped=new CancellationTokenSource();
+            stopped.Cancel();
+            try
+            {
+                await GeniusLyrics.Find(w,lib,"умрувмае","кара",stopped.Token);
+                throw new Exception("Cancelled lyrics request was accepted");
+            }
+            catch(OperationCanceledException) { Check(true,"Cancelled Genius request"); }
+            // The short synthetic WAV rules out synchronized LRCLIB hits by duration.
+            var file=Path.GetFullPath("build/Проба 1.wav");
+            var song=new SongItem { Name="умрувмае - кара", Link=file, FilePath=file };
+            await w.PlayItem(song,true);
+            Click(w.PlayButton);
+            Click(w.LyricsButton);
+            for (int i=0;i<180 && w.LyricSource!="GENIUS";i++) await Task.Delay(250);
+            var lines=w.LyricRows.Children.OfType<TextBlock>().Select(row=>row.Text).ToArray();
+            Check(w.LyricSource=="GENIUS" && lines.Length>15 && w.ActiveLyricLine<0 &&
+                  lines.Any(line=>line.Any(c=>c is >= 'а' and <= 'я')) &&
+                  !lines.Any(line=>line.Contains("Contributors",StringComparison.OrdinalIgnoreCase) ||
+                                   line.Contains("Lyrics",StringComparison.OrdinalIgnoreCase)),
+                  "Automatic Genius fallback in the player without headers or fake synchronization");
+            Console.WriteLine($"Genius returned {lines.Length} lines");
+            var first=((TextBlock)w.LyricRows.Children[0]).Tag;
+            Click(w.LyricsButton);
+            Click(w.LyricsButton);
+            Check(w.LyricSource=="GENIUS" && ReferenceEquals(first,((TextBlock)w.LyricRows.Children[0]).Tag),
+                  "Reopen Genius lyrics from session memory");
+            Check(!Directory.Exists(Path.Combine(folder,"Lyrics")),"No lyrics file written");
+            Check(!Directory.Exists(Path.Combine(folder,"Site")),"Local Genius lookup leaves SoundCloud account discovery off");
+        }
+        finally { w.Close(); }
+    }
+
     static async Task TestLyricNetwork()
     {
         var hits=await LyricsCatalog.Search("умрувмае","кара",121,default);
@@ -601,9 +719,70 @@ static class Program
         finally {w.Close();}
     }
 
+    static void CheckSurround(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        string mono=Path.Combine(folder,"mono.wav");
+        using (var file=new WaveFileWriter(mono,WaveFormat.CreateIeeeFloatWaveFormat(48000,1)))
+        {
+            float[] tone=Enumerable.Range(0,48000).Select(i=>.2f*MathF.Sin(i*.13f)).ToArray();
+            file.WriteSamples(tone,0,tone.Length);
+        }
+        foreach (var path in new[]{mono,"build/Проба 1.wav","build/Проба 2.mp3"})
+        {
+            using var clip=new LoopSource(path) { Gain=1,Repeat=true };
+            var dry=new float[8192];
+            var wet=new float[dry.Length];
+            Check(clip.WaveFormat.Channels==2 && clip.Read(dry)==dry.Length,"Stereo device buffer for "+Path.GetFileName(path));
+            if (path==mono)
+                Check(clip.Seconds==1 && clip.Samples==96000 && Math.Abs(clip.Fraction-4096d/48000)<1e-8 &&
+                      dry.Chunk(2).All(f=>f[0]==f[1]),"Mono duration, position and dry center");
+            clip.Seek(0);
+            clip.SetSpace(60);
+            Check(clip.Read(wet)==wet.Length && !wet.SequenceEqual(dry) && wet.All(float.IsFinite),"Surround modifies PCM "+Path.GetExtension(path));
+            clip.Seek(0);
+            var replay=new float[wet.Length];
+            Check(clip.Read(replay)==wet.Length && replay.SequenceEqual(wet),"Seek clears reflection history");
+            clip.SetSpace(0);
+            clip.Read(replay);
+            clip.Seek(0);
+            Check(clip.Read(replay)==dry.Length && replay.SequenceEqual(dry),"Space zero restores original samples");
+        }
+        string loud=Path.Combine(folder,"peaks.wav");
+        using (var file=new WaveFileWriter(loud,WaveFormat.CreateIeeeFloatWaveFormat(44100,2)))
+        {
+            float[] pcm=Enumerable.Range(0,8192).Select(i=>i%4 is 0 or 3 ? 0.95f : -0.95f).ToArray();
+            file.WriteSamples(pcm,0,pcm.Length);
+        }
+        using var hot=new LoopSource(loud);
+        hot.SetSpace(100);
+        // Compute the pre-limiter signal, including different reflection paths.
+        using var room=new RustCore.Surround(44100);
+        var reference=Enumerable.Range(0,4096).Select(i=>i%4 is 0 or 3 ? 0.95f : -0.95f).ToArray();
+        room.Process(reference,1);
+        foreach (var gain in new[]{1f,3f})
+        {
+            hot.Seek(0);
+            hot.Gain=gain;
+            float[] frames=new float[reference.Length];
+            Check(hot.Read(frames)==frames.Length,"Read loud stereo test signal");
+            // A linked limiter applies the same factor on both channels,
+            // even after the reflections change the left/right amplitude ratio.
+            float peak=frames.Max(x=>Math.Abs(x));
+            float imbalance=0;
+            for (int i=0;i<frames.Length;i+=2)
+                imbalance=Math.Max(imbalance,Math.Abs(frames[i]*reference[i+1]-frames[i+1]*reference[i]));
+            Console.WriteLine($"Surround {gain}x peak: {peak:F5}, balance error: {imbalance:E2}");
+            Check(frames.All(x=>Math.Abs(x)<=.98001f) && peak>.90f && imbalance<2e-6f &&
+                  frames[^1]*frames[^2]<0 && reference.Any(x=>Math.Abs(x*gain)>1),
+                  "Peak limiter protects both room channels at "+gain+"x");
+        }
+    }
+
     static async Task CheckEqualizer()
     {
         string folder=Path.GetFullPath("build/studioQA/eq-"+Guid.NewGuid());
+        CheckSurround(folder);
         var w=new MainWindow(true,folder);
         try
         {
@@ -615,9 +794,22 @@ static class Program
             await Task.Delay(280);
             Check(w.EqOverlay.IsVisible && w.EqBands.Children.Count==10 && Band(w,1).Value==4,"10 SoundCloud bands and factory curve");
             Check(Band(w,1).ActualHeight>100 && Band(w,1).Template.FindName("PART_Track",Band(w,1)) is System.Windows.Controls.Primitives.Track {Orientation:Orientation.Vertical,Thumb.ActualHeight:14},"Vertical fader track and thumb");
+            Check(w.EqPresets.Children.Cast<Button>().Select(b=>(string)b.Content)
+                .SequenceEqual(["FLAT","SURROUND","BASS BOOST","VOCAL","ROCK","NIGHT","CUSTOM"]),"Exact preset order");
+            Check(!w.EqSpace.IsVisible && w.EqHint.IsVisible,"No SPACE control on ordinary presets");
             Capture(w,"eq-eva");
+            Click(Preset(w,"SURROUND"));
+            await Task.Delay(150);
+            Check(w.EqSpace.IsVisible && w.SpaceSlider.Value==60 && w.SpaceSlider.ActualWidth>300 &&
+                  !w.EqHint.IsVisible && w.SpaceValue.Text=="60%","Surround slider fits in footer at default 60%");
+            Capture(w,"eq-eva-space");
+            w.SpaceSlider.Value=0;
+            Check(w.EqStatus.Text=="FLAT","Space zero uses bypass");
+            w.SpaceSlider.Value=100;
+            Click(w.EqReset);
+            Check(w.SpaceSlider.Value==60,"Reset SPACE to default");
             Click(w.ThemeButton);Click(w.ModernTheme);
-            Click(w.EqButton);Click(Preset(w,"ELECTRONIC"));
+            Click(w.EqButton);Click(Preset(w,"SURROUND"));
             await Task.Delay(260);
             Capture(w,"eq-modern");
             Click(w.ThemeButton);Click(w.MonoTheme);
@@ -636,6 +828,13 @@ static class Program
             CheckHeader(w);
             Check(Band(w,1).ActualHeight>100 && w.EqPanel.ActualWidth<=w.Root.ActualWidth,"Compact EQ layout");
             Capture(w,"eq-small");
+            Click(Preset(w,"SURROUND"));
+            await Task.Delay(180);
+            Check(w.SpaceSlider.ActualWidth>300 && w.SpaceSlider.IsVisible,"Compact SPACE slider");
+            Capture(w,"eq-small-space");
+            w.SpaceSlider.Value=76;
+            Click(Preset(w,"CUSTOM"));
+            Check(Band(w,3).Value==-2.5,"Surround intensity leaves CUSTOM unchanged");
             Click(w.EqPower);
             Check(w.EqStatus.Text=="BYPASS","Bypass toggle");
             Click(w.EqClose);
@@ -647,12 +846,31 @@ static class Program
         {
             w.Show();Click(w.EqButton);
             Check(w.EqStatus.Text=="BYPASS" && Band(w,3).Value==-2.5,"Saved bypass and custom gain");
+            Click(Preset(w,"SURROUND"));
+            Check(w.SpaceSlider.Value==76 && w.SpaceValue.Text=="76%","SPACE saved separately from preset");
+            Click(Preset(w,"CUSTOM"));
             Click(w.EqPower);Click(w.EqReset);
             Check(w.EqStatus.Text=="FLAT" && Band(w,3).Value==0,"Gain reset");
             Click(Preset(w,"BASS BOOST"));
             Check(Band(w,3).Value==2,"Factory preset unmodified");
+            Click(Preset(w,"SURROUND"));
             Click(w.SearchTab);
             Check(!w.EqOverlay.IsVisible,"Tabs dismiss EQ");
+        }
+        finally { w.Close(); }
+        w=new MainWindow(true,folder);
+        try
+        {
+            w.Show();
+            var path=Path.Combine(folder,"mono.wav");
+            await w.PlayItem(new SongItem {Name="mono",FilePath=path,Link=path},true);
+            Click(w.EqButton);
+            await Task.Delay(300);
+            Check(w.EqSpace.IsVisible && w.SpaceSlider.Value==76 && w.EqStatus.Text=="LIVE" && w.IsRunning,
+                  "Active surround and custom intensity survive restart on a mono file");
+            Click(Preset(w,"FLAT"));
+            Check(w.EqStatus.Text=="BYPASS" && !w.EqSpace.IsVisible && w.IsRunning,
+                  "Local FLAT disables surround without stopping playback");
         }
         finally { w.Close(); }
     }
@@ -697,7 +915,23 @@ static class Program
             double mid=filtered[9]-clean[9],low=filtered[2]-clean[2];
             Console.WriteLine($"1 kHz band difference {mid:F2} dB, low band difference {low:F2} dB");
             Check(w.widget.EqActive && mid<low-4 && low is <-2 and >-10,"Real frequency cut and preamp");
-            Click(Preset(w,"ELECTRONIC"));
+            await w.widget.Player!.ExecuteScriptAsync("""
+                window.measuredDelta = -1;
+                window.addEventListener('message', e => {
+                    if (e.origin===cloud && e.source===frame.contentWindow && Number.isFinite(e.data?.npSpaceDelta))
+                        window.measuredDelta=e.data.npSpaceDelta;
+                });
+                """);
+            Click(Preset(w,"SURROUND"));
+            for(int i=0;i<60 && !w.widget.EqActive;i++) await Task.Delay(100);
+            Check(w.widget.EqActive && w.EqStatus.Text=="LIVE","AudioWorklet confirmed surround during playback");
+            double delta=System.Text.Json.JsonSerializer.Deserialize<double>(
+                await w.widget.Player.ExecuteScriptAsync("window.measuredDelta"));
+            Console.WriteLine($"SoundCloud wet-dry difference / dry RMS at 60%: {delta:F3}");
+            Check(delta>0.04 && double.IsFinite(delta),"Room changes audio samples at matched gain");
+            w.SpaceSlider.Value=0;
+            Check(!w.widget.EqActive && w.EqStatus.Text=="FLAT","Cloud SPACE at zero bypasses processing");
+            w.SpaceSlider.Value=90;
             w.Volume.Percent=300;ChooseSpeed(w,1.75);
             await Task.Delay(1100);
             Check(w.widget.Playing && w.widget.EqActive && w.widget.ActualSpeed==1.75 && w.Volume.Percent==300,"300% and 1.75x with EQ");
@@ -720,8 +954,14 @@ static class Program
                 await w.PlayItem(new SongItem {Name=sample, FilePath=path, Link=path},true);
                 Click(w.EqButton);
                 await Task.Delay(250);
-                Check(w.EqStatus.Text=="LOCAL  /  BYPASS" && !w.widget.EqActive && !w.widget.Loaded &&
-                    w.current?.FilePath==path,"Local bypass "+Path.GetExtension(sample));
+                Check(w.EqSource.Text=="LOCAL  /  FX" && w.EqStatus.Text=="LIVE" && !w.widget.EqActive && !w.widget.Loaded &&
+                    w.current?.FilePath==path && w.SpaceSlider.Value==90,"Local surround "+Path.GetExtension(sample));
+                Click(w.EqPower);
+                Check(w.EqStatus.Text=="BYPASS","Local bypass");
+                Click(w.EqPower);
+                Click(Preset(w,"ROCK"));
+                Check(w.EqStatus.Text=="BYPASS","Cloud filter presets leave local audio alone");
+                Click(Preset(w,"SURROUND"));
                 Click(w.EqClose);
             }
             w.Volume.Percent=55;
@@ -1119,7 +1359,7 @@ static class Program
             fixture["rain"+key]=[2,n<10 ? .1m : 0,0];
             fixture["snowfall"+key]=[0,n<30 ? .07m : 0,0];
         }
-        var sample=System.Text.Json.JsonSerializer.SerializeToElement(new {hourly=fixture});
+        var sample=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {hourly=fixture});
         var forecast=MoscowWeather.ParseChances(sample,DateTimeOffset.FromUnixTimeSeconds(4900));
         Check(forecast is {Snow:75,Rain:25} && forecast.Until.ToUnixTimeSeconds()==7200,
             "Separate snow and rain probabilities use the hour ending at the next boundary");
