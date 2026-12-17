@@ -21,6 +21,9 @@ impl Drop for Internet {
     }
 }
 fn get(host: &str, path: &str) -> Option<Value> {
+    serde_json::from_slice(&download(host, path)?).ok()
+}
+pub fn download(host: &str, path: &str) -> Option<Vec<u8>> {
     unsafe {
         let session = Internet::checked(WinHttpOpen(
             w!("Vpadlu/1.0 (github.com/dimakasenko/Vpadlu)"),
@@ -48,7 +51,7 @@ fn get(host: &str, path: &str) -> Option<Value> {
             let mut n = 0;
             WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n).ok()?;
             if n == 0 {
-                return serde_json::from_slice(&bytes).ok();
+                return Some(bytes);
             }
             bytes.extend_from_slice(&buf[..n as usize]);
         }

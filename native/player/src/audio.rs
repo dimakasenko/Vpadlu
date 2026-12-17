@@ -23,42 +23,53 @@ pub struct Params {
 }
 pub enum Control {
     Set(Params),
+    Analyze(bool),
     Seek(f64),
     Stop,
 }
 pub enum Event {
     Ready(f64, u32),
     Time(f64),
-    Samples(Vec<f32>),
+    DeviceLost,
     End,
     Failed(String),
 }
 pub struct Audio {
     tx: Sender<Control>,
     pub rx: Receiver<Event>,
+    pub samples: Receiver<Vec<f32>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Audio {
     pub fn start(file: PathBuf, p: Params) -> Self {
         let (tx, cmd) = mpsc::channel();
         let (out, rx) = mpsc::channel();
+        let (pcm, samples) = mpsc::sync_channel(10);
         let worker = thread::spawn(move || {
             let result = unsafe {
                 CoInitializeEx(None, COINIT_MULTITHREADED)
                     .ok()
                     .and_then(|_| {
-                        let result = run(file, p, &cmd, &out);
+                        let result = run(file, p, &cmd, &out, &pcm);
                         CoUninitialize();
                         result
                     })
             };
             if let Err(e) = result {
-                let _ = out.send(Event::Failed(e.to_string()));
+                if e.code() == AUDCLNT_E_DEVICE_INVALIDATED
+                    || e.code() == AUDCLNT_E_RESOURCES_INVALIDATED
+                {
+                    thread::sleep(Duration::from_millis(450));
+                    let _ = out.send(Event::DeviceLost);
+                } else {
+                    let _ = out.send(Event::Failed(e.to_string()));
+                }
             }
         });
         Self {
             tx,
             rx,
+            samples,
             worker: Some(worker),
         }
     }
@@ -207,6 +218,7 @@ fn run(
     mut p: Params,
     cmd: &Receiver<Control>,
     events: &Sender<Event>,
+    samples: &mpsc::SyncSender<Vec<f32>>,
 ) -> Result<()> {
     let mut stream = Stream::open(&file).ok_or_else(invalid)?;
     let (rate, channels, frames) = stream.format();
@@ -244,6 +256,8 @@ fn run(
     let mut buf = vec![0.; capacity as usize * 2];
     let mut clock = 0f64;
     let mut running = false;
+    let mut analyze = false;
+    let mut last_clock = std::time::Instant::now();
     let mut eof = false;
     loop {
         let mut seek = None;
@@ -266,6 +280,7 @@ fn run(
                 Control::Set(value) => {
                     p = value;
                 }
+                Control::Analyze(enabled) => analyze = enabled,
                 Control::Seek(t) => seek = Some(t),
             }
         }
@@ -292,9 +307,12 @@ fn run(
             continue;
         }
         let queued = unsafe { client.GetCurrentPadding()? };
-        let _ = events.send(Event::Time(
-            (clock - queued as f64 * p.speed).max(0.) / rate as f64,
-        ));
+        if last_clock.elapsed() >= Duration::from_millis(27) || eof {
+            let _ = events.send(Event::Time(
+                (clock - queued as f64 * p.speed).max(0.) / rate as f64,
+            ));
+            last_clock = std::time::Instant::now();
+        }
         if eof {
             if queued == 0 {
                 let _ = events.send(Event::End);
@@ -326,9 +344,9 @@ fn run(
         }
         let pcm = &mut buf[..written * 2];
         let protect = dsp.process(pcm, p.space);
-        let _ = events.send(Event::Samples(
-            pcm.chunks_exact(2).map(|p| (p[0] + p[1]) * 0.5).collect(),
-        ));
+        if analyze {
+            let _ = samples.try_send(pcm.chunks_exact(2).map(|p| (p[0] + p[1]) * 0.5).collect());
+        }
         limiter = gain(pcm, 2, p.level, limiter, release, protect);
         // GetBuffer grants exactly 'written' stereo frames. Nothing fallible
         // or allocating is done until those frames have been released.

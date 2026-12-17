@@ -21,7 +21,7 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite",
   "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Imaging", "Win32_Graphics_Dwm",
   "Win32_Media_Audio", "Win32_Media_Multimedia", "Win32_Media_KernelStreaming",
-  "Media", "Foundation", "Win32_System_WinRT", "Win32_System_WinRT_Media"
+  "Media", "Foundation", "Storage_Streams", "Win32_Globalization", "Win32_System_WinRT", "Win32_System_WinRT_Media"
 ] }
 windows-numerics = "0.3"
 

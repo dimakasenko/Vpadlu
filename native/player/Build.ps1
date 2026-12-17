@@ -14,7 +14,7 @@ try {
     if ($target -notin 'x86_64-pc-windows-gnu','x86_64-pc-windows-msvc') {
         throw 'Use an x64 Windows Rust toolchain.'
     }
-    if (!$ReuseLayout -or !(Test-Path build/native-design/Mono-1480-930.gz)) {
+    if (!$ReuseLayout -or !(Test-Path build/native-design/Mono-1190-575.gz)) {
         dotnet run --project native/layout/Layout.csproj -c Release -- "$root\build\native-design"
         if ($LASTEXITCODE) {throw 'Could not compile XAML layout'}
     }

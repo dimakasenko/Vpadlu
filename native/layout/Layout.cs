@@ -2,6 +2,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -111,14 +112,44 @@ static class Layout
     static object? Field(string key)=>typeof(MainWindow).GetField(key,Flags)!.GetValue(w);
     static void Call(string key,params object?[] args)=>typeof(MainWindow).GetMethod(key,Flags)!.Invoke(w,args);
     static void Click(Button b)=>b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    // Record independent horizontal and vertical constraints while WPF can
+    // still measure grids, padding, fixed columns and right-aligned controls.
+    // These are numeric deltas, no WPF objects are needed by the player.
     static async Task Scene(string name, FrameworkElement? root=null)
     {
-        w.UpdateLayout();
-        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-        w.UpdateLayout();
-        commands.Clear(); chrome=0;
-        Walk(root??w.WindowFrame);
-        screens[name]=commands.ToArray();
+        double x=w.Width,y=w.Height;
+        async Task<JsonObject[]> Sample(double width,double height) {
+            w.Width=width; w.Height=height;
+            w.UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            w.UpdateLayout();
+            commands.Clear(); chrome=0;
+            Walk(root??w.WindowFrame);
+            return commands.Select(cmd=>JsonSerializer.SerializeToNode(cmd)!.AsObject()).ToArray();
+        }
+        var original=await Sample(x,y);
+        const int dw=80,dh=80;
+        var wider=await Sample(x+dw,y);
+        var taller=await Sample(x,y+dh);
+        w.Width=x;w.Height=y;w.UpdateLayout();
+        static Dictionary<string,Queue<JsonObject>> Index(JsonObject[] ops) =>
+            ops.GroupBy(a=>a["id"]!.ToString()).ToDictionary(g=>g.Key,g=>new Queue<JsonObject>(g));
+        var columns=Index(wider); var rows=Index(taller);
+        foreach(var cmd in original) {
+            string key=cmd["id"]!.ToString();
+            if(!columns.TryGetValue(key,out var col)||!rows.TryGetValue(key,out var row)
+                ||!col.TryDequeue(out var across)||!row.TryDequeue(out var down))continue;
+            double[] Delta(JsonObject other,int scale) {
+                if(cmd["box"]?.ToString()!=other["box"]?.ToString()||cmd["text"]?.ToString()!=other["text"]?.ToString())return [0,0,0,0];
+                return Enumerable.Range(0,4).Select(i=>{
+                    var n=(other["rect"]![i]!.GetValue<double>()-cmd["rect"]![i]!.GetValue<double>())/scale;
+                    return Math.Abs(n)>1.05?0:N(n);
+                }).ToArray();
+            }
+            var delta=Delta(across,dw).Concat(Delta(down,dh)).ToArray();
+            if(delta.Any(n=>n!=0))cmd["delta"]=JsonSerializer.SerializeToNode(delta);
+        }
+        screens[name]=original;
     }
     static void Reference(string file)
     {
@@ -134,7 +165,7 @@ static class Layout
         screens.Clear();
         var folder=Directory.CreateTempSubdirectory("VpadluLayout-");
         try {
-            File.WriteAllText(Path.Combine(folder.FullName,"appearance.txt"),theme+"\n#FAFAFA\n0,0,0\n50,50,50");
+            File.WriteAllText(Path.Combine(folder.FullName,"appearance.txt"),theme+"\n#F1F4F7\n0,0,0\n50,50,50");
             w=new MainWindow(true,folder.FullName){Width=x,Height=y};
             w.Show();
             await w.ShowTab("Home");
@@ -148,6 +179,9 @@ static class Layout
             w.DashboardTitle.FontFamily=new FontFamily("Segoe UI");
             w.ToggleUpcoming.Visibility=Visibility.Visible;
             await Scene("Track",w.TrackModule);
+            w.ToggleUpcoming.Visibility=Visibility.Collapsed;
+            w.StartSearch.Visibility=Visibility.Visible;w.DashboardArtist.Visibility=Visibility.Collapsed;
+            w.DashboardTitle.Text="楽曲選択";w.DashboardTitle.FontFamily=(FontFamily)w.FindResource("DisplayFace");
             Call("SetInstrument",1);
             await Scene("Expanded");
             Call("SetInstrument",new object?[]{null});
@@ -167,17 +201,35 @@ static class Layout
                 w.PlayAll.Visibility=Visibility.Visible;
                 w.PlayAll.IsEnabled=true;
                 await Scene(tab+"List");
+                if(tab=="Queue"){
+                    w.QueueConsole.Visibility=Visibility.Visible;
+                    await Scene("QueuePlaying");
+                    w.QueueConsole.Visibility=Visibility.Collapsed;
+                }
+                if(tab=="Search"){
+                    w.ClearQuery.Visibility=Visibility.Visible;
+                    await Scene("ClearQuery",w.ClearQuery);
+                    w.ClearQuery.Visibility=Visibility.Collapsed;
+                }
             }
             await w.ShowTab("Files");
             w.LikesSearchBar.Visibility=Visibility.Visible;
             w.Reload.Visibility=Visibility.Visible;
             w.Blank.Visibility=Visibility.Collapsed;
+            w.LikesSearchBar.Visibility=Visibility.Collapsed;
             w.Connection.Visibility=Visibility.Visible;
             await Scene("Connection");
             w.Connection.Visibility=Visibility.Collapsed;
             w.PlayAll.Visibility=Visibility.Visible;
             w.More.Visibility=Visibility.Visible;
+            await Scene("Collection");
+            w.Up.Visibility=Visibility.Visible;
+            await Scene("Detail");
+            w.Up.Visibility=Visibility.Collapsed;
+            w.LikesSearchBar.Visibility=Visibility.Visible;
             await Scene("Likes");
+            w.ClearLikesQuery.Visibility=Visibility.Visible;
+            await Scene("ClearLikesQuery",w.ClearLikesQuery);
             await Scene("LikesSearch",w.LikesSearchBar);
 
             var palette= new Dictionary<string,uint>();
@@ -198,7 +250,7 @@ static class Layout
         app.Startup+=async (_,_)=>{
             try {
                 foreach(string theme in new[]{"EvaOriginal","Modern","Mono"})
-                    foreach(var (x,y) in new[]{(1190,838),(794,575),(1480,930)}) await Export(theme,x,y);
+                    foreach(var (x,y) in new[]{(1190,838),(794,575),(1480,930),(794,838),(1190,575)}) await Export(theme,x,y);
                 app.Shutdown(0);
             } catch(Exception ex){Console.Error.WriteLine(ex); app.Shutdown(1);}
         };

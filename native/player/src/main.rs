@@ -1,11 +1,13 @@
 #![windows_subsystem = "windows"]
 mod audio;
 mod controls;
+mod covers;
 mod media;
 mod model;
 mod net;
 mod paint;
 mod scopes;
+mod ui_check;
 mod view;
 mod web;
 use model::{Player, Profile};
@@ -78,7 +80,7 @@ fn paste(hwnd: HWND) -> Option<String> {
         answer
     }
 }
-fn files(drop: HDROP) -> Vec<PathBuf> {
+fn files(drop: HDROP, owned: bool) -> Vec<PathBuf> {
     unsafe {
         let result = (0..DragQueryFileW(drop, u32::MAX, None))
             .map(|i| {
@@ -87,8 +89,60 @@ fn files(drop: HDROP) -> Vec<PathBuf> {
                 PathBuf::from(OsString::from_wide(&path[..n as usize]))
             })
             .collect();
-        DragFinish(drop);
+        if owned {
+            DragFinish(drop);
+        }
         result
+    }
+}
+fn clipboard_files(hwnd: HWND) -> Vec<PathBuf> {
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return vec![];
+        }
+        let result = GetClipboardData(15)
+            .map(|h| files(HDROP(h.0), false))
+            .unwrap_or_default();
+        let _ = CloseClipboard();
+        result
+    }
+}
+fn context_menu(p: &mut Player) {
+    if p.hover == "LibraryTab" {
+        p.tab("Likes");
+        p.loading = false;
+        p.connecting = true;
+        return;
+    }
+    let Some(i) = p
+        .hover
+        .strip_prefix("Row")
+        .and_then(|v| v.parse::<usize>().ok())
+    else {
+        return;
+    };
+    if !matches!(p.tab.as_str(), "Files" | "Queue") || !p.rows.get(i).is_some_and(|s| s.local()) {
+        return;
+    }
+    unsafe {
+        if let Ok(menu) = CreatePopupMenu() {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = AppendMenuW(menu, MF_STRING, 1, w!("Убрать из списка файлов"));
+            let action = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                pt.x,
+                pt.y,
+                Some(0),
+                p.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            if action.0 == 1 {
+                p.remove_local(i);
+            }
+        }
     }
 }
 // The OS can reenter the procedure while a native dialog is open. Never lend
@@ -203,6 +257,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|a| a == "--check-ui") {
+        return ui_check::run();
+    }
     let test = args.iter().any(|a| a == "--check");
     let online = args.iter().any(|a| a == "--check-online");
     let genius = args.iter().any(|a| a == "--genius");
@@ -215,6 +272,9 @@ fn run() -> Result<()> {
             .join("NaPovtore")
             .join("Native")
     };
+    if !test && !online && !args.iter().any(|a| a == "--portable") {
+        Profile::migrate(&root)
+    }
     let mut profile = Profile::read(root);
     if test || online {
         profile.volume = 0.;
@@ -288,6 +348,7 @@ fn run() -> Result<()> {
         )?;
         let mut canvas = Canvas::new(hwnd, w as u32, h as u32)?;
         let mut p = Player::new(hwnd, profile, w as u32, h as u32, test && !genius);
+        p.resize(w as u32, h as u32, GetDpiForWindow(hwnd) as f32 / 96.);
         let keys = [0xc0, 0x31, 0x32, 0x33, 0x34];
         if !test && !online {
             for (i, key) in keys.into_iter().enumerate() {
@@ -385,15 +446,19 @@ fn run() -> Result<()> {
                             p.type_text(&ch.to_string())
                         }
                     }
-                    WM_DROPFILES => p.add(files(HDROP(key as *mut _))),
-                    WM_RBUTTONUP => {
-                        if p.hover == "LibraryTab" {
-                            p.tab("Likes");
-                            p.connecting = true
-                        }
-                    }
+                    WM_DROPFILES => p.add(files(HDROP(key as *mut _), true)),
+                    WM_RBUTTONUP => context_menu(&mut p),
                     WM_CAPTURECHANGED => p.drag.clear(),
-                    WM_MOUSEWHEEL => p.adjust(((key >> 16) as i16).signum() as i32, false),
+                    WM_MOUSEWHEEL => {
+                        let (x, y) = coords(l);
+                        let mut pt = POINT { x, y };
+                        let _ = ScreenToClient(hwnd, &mut pt);
+                        p.pointer(
+                            pt.x as f32 * p.design.w / p.width as f32,
+                            pt.y as f32 * p.design.h / p.height as f32,
+                        );
+                        p.adjust(((key >> 16) as i16).signum() as i32, false)
+                    }
                     WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_MOUSEMOVE => {
                         let (x, y) = coords(l);
                         p.pointer(
@@ -418,6 +483,9 @@ fn run() -> Result<()> {
                 break;
             }
             let visible = test || online || (!IsIconic(hwnd).as_bool() && !canvas.covered());
+            if !visible {
+                canvas.covers.borrow_mut().trim(16);
+            }
             let next = if visible { 33 } else { 180 };
             if next != interval {
                 SetTimer(Some(hwnd), 1, next, None);
@@ -446,7 +514,7 @@ fn run() -> Result<()> {
                     redraw = true
                 }
                 if test && genius {
-                    if p.lyrics.data.is_some() || p.now() > 29000 {
+                    if p.lyrics.data.is_some() || p.now() > 52000 {
                         std::fs::write(
                             "lyrics.log",
                             format!(
@@ -506,6 +574,7 @@ fn run() -> Result<()> {
                     if p.now() > 1000 && !p.loading && !p.rows.is_empty() && p.song().is_none() {
                         p.settings.eq.preset = "SURROUND".into();
                         p.open_row(0);
+                        p.tab("Home");
                     }
                     if p.elapsed > 0.2 {
                         verified |= 1
@@ -520,11 +589,12 @@ fn run() -> Result<()> {
                         let _ = std::fs::write("notice.log", &p.notice);
                         verified |= 8;
                     }
-                    if p.now() > 30000 || verified & 7 == 7 {
+                    if p.now() > 50000 || verified & 7 == 7 {
                         std::fs::write(
                             "online.log",
                             format!(
-                                "rows={} ready={} playback={} position={} eq={} flags={verified} notice={}",
+                                "covers={} rows={} ready={} playback={} position={} eq={} flags={verified} notice={}",
+                                canvas.covers.borrow().count(),
                                 p.rows.len(),
                                 p.ready,
                                 p.play,
@@ -574,7 +644,8 @@ fn main() {
             })
     };
     if let Err(e) = result {
-        if std::env::args_os().any(|a| a == "--check" || a == "--check-online") {
+        if std::env::args_os().any(|a| a == "--check" || a == "--check-online" || a == "--check-ui")
+        {
             let _ = std::fs::write("error.log", format!("{e:?}"));
         } else {
             unsafe {

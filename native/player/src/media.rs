@@ -108,6 +108,16 @@ impl Media {
             let music = info.MusicProperties()?;
             music.SetTitle(&HSTRING::from(&song.name))?;
             music.SetArtist(&HSTRING::from(if song.local() { "" } else { &song.artist }))?;
+            if let Some(url) = crate::covers::validate(&song.artwork) {
+                if let Ok(uri) = windows::Foundation::Uri::CreateUri(&HSTRING::from(url.as_str()))
+                    && let Ok(art) =
+                        windows::Storage::Streams::RandomAccessStreamReference::CreateFromUri(&uri)
+                {
+                    let _ = info.SetThumbnail(&art);
+                }
+            } else {
+                let _ = info.SetThumbnail(None);
+            }
             info.Update()?;
             self.previous.clone_from(&song.link);
             self.previous_state = Some(status);

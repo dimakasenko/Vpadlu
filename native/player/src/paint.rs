@@ -5,6 +5,7 @@ use std::{
     collections::HashMap,
     io::Read,
 };
+use windows::Win32::{Graphics::Imaging::*, System::Com::*};
 use windows::{
     Win32::{
         Foundation::HWND,
@@ -18,7 +19,7 @@ use windows::{
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq)]
 pub struct Rect(pub f32, pub f32, pub f32, pub f32);
 impl Rect {
     pub fn hit(self, x: f32, y: f32) -> bool {
@@ -43,6 +44,13 @@ impl Rect {
 #[serde(default)]
 pub struct Op {
     pub id: String,
+    delta: [f32; 8],
+    #[serde(skip)]
+    original: Option<Rect>,
+    #[serde(skip)]
+    base_size: Option<f32>,
+    #[serde(skip)]
+    base_paths: Option<Vec<Vec<f32>>>,
     pub rect: Rect,
     pub fill: u32,
     pub stroke: u32,
@@ -88,28 +96,115 @@ macro_rules! sizes {
             layout!($theme, "794-575"),
             layout!($theme, "1190-838"),
             layout!($theme, "1480-930"),
+            layout!($theme, "794-838"),
+            layout!($theme, "1190-575"),
         ]
     };
 }
+const SIZES: [(f32, f32); 5] = [
+    (794., 575.),
+    (1190., 838.),
+    (1480., 930.),
+    (794., 838.),
+    (1190., 575.),
+];
 impl Design {
     pub fn index(theme: usize, w: f32, h: f32) -> usize {
-        theme * 3
-            + if h < 705. || w < 940. {
-                0
-            } else if w >= 1340. {
-                2
-            } else {
-                1
+        let variant = match (w < 875., h < 680.) {
+            (true, true) => 0,
+            (true, false) => 3,
+            (false, true) => 4,
+            _ if w >= 1340. => 2,
+            _ => 1,
+        };
+        theme * 5 + variant
+    }
+    // The layout compiler measures fixed and stretching axes separately.
+    // Always transform from the original bounds to avoid resize drift.
+    pub fn fit(&mut self, w: f32, h: f32) {
+        let (w, h) = (w.max(794.), h.max(575.));
+        if self.w == w && self.h == h {
+            return;
+        }
+        let (bw, bh) = SIZES[self.index % 5];
+        let (dx, dy) = (w - bw, h - bh);
+        for commands in self.screens.values_mut() {
+            let mut source = None;
+            let mut grid = None;
+            for op in commands {
+                let base = *op.original.get_or_insert(op.rect);
+                let d = op.delta;
+                let calc = |i: usize, v: f32| v + dx * d[i] + dy * d[i + 4];
+                let mut rect = Rect(
+                    calc(0, base.0),
+                    calc(1, base.1),
+                    calc(2, base.2).max(0.),
+                    calc(3, base.3).max(0.),
+                );
+                if op.id == "SourcePanel" && op.bounds {
+                    grid = Some(rect)
+                }
+                if op.id == "PhasePanel" && op.bounds {
+                    source = None
+                }
+                if op.id == "SourcePaths"
+                    && op.bounds
+                    && let Some(panel) = grid
+                {
+                    let head = if panel.3 < 163. || panel.2 < 330. {
+                        26.
+                    } else {
+                        32.
+                    };
+                    let scale = ((panel.2 - 12.) / base.2)
+                        .min((panel.3 - head - 11.) / base.3)
+                        .max(0.2);
+                    source = Some((
+                        base,
+                        panel.0 + (panel.2 - base.2 * scale) * 0.5,
+                        panel.1 + head + (panel.3 - head - base.3 * scale) * 0.5,
+                        scale,
+                    ));
+                }
+                if let Some((origin, x, y, s)) = source {
+                    rect = Rect(
+                        x + (base.0 - origin.0) * s,
+                        y + (base.1 - origin.1) * s,
+                        base.2 * s,
+                        base.3 * s,
+                    );
+                    op.size = *op.base_size.get_or_insert(op.size) * s;
+                }
+                if op.rect != rect {
+                    if !op.path.is_empty() {
+                        let paths = op.base_paths.get_or_insert_with(|| op.path.clone());
+                        for (out, pts) in op.path.iter_mut().zip(paths) {
+                            for (dst, src) in out.chunks_exact_mut(2).zip(pts.chunks_exact(2)) {
+                                dst[0] = rect.0
+                                    + (src[0] - base.0)
+                                        * if base.2 > 0. { rect.2 / base.2 } else { 1. };
+                                dst[1] = rect.1
+                                    + (src[1] - base.1)
+                                        * if base.3 > 0. { rect.3 / base.3 } else { 1. };
+                            }
+                        }
+                    }
+                    op.geo.take();
+                    op.rect = rect;
+                }
             }
+        }
+        self.w = w;
+        self.h = h
     }
     pub fn load(index: usize) -> Self {
-        let bytes = [sizes!("EvaOriginal"), sizes!("Modern"), sizes!("Mono")][index / 3][index % 3];
+        let bytes = [sizes!("EvaOriginal"), sizes!("Modern"), sizes!("Mono")][index / 5][index % 5];
         let mut buf = Vec::new();
         flate2::read::GzDecoder::new(bytes)
             .read_to_end(&mut buf)
             .expect("design data");
         let mut data: Self = serde_json::from_slice(&buf).expect("design");
-        (data.w, data.h) = [(794., 575.), (1190., 838.), (1480., 930.)][index % 3];
+        (data.w, data.h) = SIZES[index % 5];
         data.index = index;
         data
     }
@@ -143,9 +238,11 @@ pub struct Canvas {
     dw: IDWriteFactory,
     fonts: IDWriteFontCollection,
     formats: RefCell<HashMap<FontKey, IDWriteTextFormat>>,
-    pub rt: ID2D1HwndRenderTarget,
+    pub rt: ID2D1RenderTarget,
+    bitmap: Option<IWICBitmap>,
     brush: ID2D1SolidColorBrush,
     grain: ID2D1Bitmap,
+    pub covers: RefCell<crate::covers::Covers>,
 }
 impl Canvas {
     pub fn new(hwnd: HWND, w: u32, h: u32) -> Result<Self> {
@@ -166,21 +263,47 @@ impl Canvas {
             let fonts = dw5
                 .CreateFontCollectionFromFontSet(&builder.CreateFontSet()?)?
                 .cast()?;
-            let rt = factory.CreateHwndRenderTarget(
-                &D2D1_RENDER_TARGET_PROPERTIES {
-                    dpiX: 96.,
-                    dpiY: 96.,
-                    ..Default::default()
-                },
-                &D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                    hwnd,
-                    pixelSize: D2D_SIZE_U {
-                        width: w,
-                        height: h,
+            let (rt, bitmap): (ID2D1RenderTarget, Option<IWICBitmap>) = if hwnd.is_invalid() {
+                let wic: IWICImagingFactory =
+                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+                let target =
+                    wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppBGR, WICBitmapCacheOnLoad)?;
+                let rt = factory.CreateWicBitmapRenderTarget(
+                    &target,
+                    &D2D1_RENDER_TARGET_PROPERTIES {
+                        dpiX: 96.,
+                        dpiY: 96.,
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                        },
+                        ..Default::default()
                     },
-                    ..Default::default()
-                },
-            )?;
+                )?;
+                (rt, Some(target))
+            } else {
+                (
+                    factory
+                        .CreateHwndRenderTarget(
+                            &D2D1_RENDER_TARGET_PROPERTIES {
+                                dpiX: 96.,
+                                dpiY: 96.,
+                                ..Default::default()
+                            },
+                            &D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                                hwnd,
+                                pixelSize: D2D_SIZE_U {
+                                    width: w,
+                                    height: h,
+                                },
+                                ..Default::default()
+                            },
+                        )?
+                        .cast()?,
+                    None,
+                )
+            };
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = rt.CreateSolidColorBrush(&color(0xff000000), None)?;
             let mut seed = 1458u32;
             let noise: Vec<u32> = (0..256 * 256)
@@ -215,14 +338,17 @@ impl Canvas {
                 dw,
                 fonts,
                 rt,
+                bitmap,
                 brush,
                 grain,
+                covers: Default::default(),
                 formats: RefCell::new(HashMap::new()),
             })
         }
     }
     pub fn begin(&self, w: f32, h: f32, base: u32) {
         unsafe {
+            self.covers.borrow_mut().poll(&self.rt);
             self.rt.BeginDraw();
             self.rt.Clear(Some(&color(base)));
             self.rt.SetTransform(&Matrix3x2 {
@@ -237,18 +363,30 @@ impl Canvas {
     }
     pub fn resize(&self, w: u32, h: u32) -> Result<()> {
         unsafe {
-            self.rt.Resize(&D2D_SIZE_U {
-                width: w,
-                height: h,
-            })
+            self.rt
+                .cast::<ID2D1HwndRenderTarget>()?
+                .Resize(&D2D_SIZE_U {
+                    width: w,
+                    height: h,
+                })
         }
     }
     pub fn covered(&self) -> bool {
         unsafe {
             self.rt
-                .CheckWindowState()
-                .contains(D2D1_WINDOW_STATE_OCCLUDED)
+                .cast::<ID2D1HwndRenderTarget>()
+                .is_ok_and(|rt| rt.CheckWindowState().contains(D2D1_WINDOW_STATE_OCCLUDED))
         }
+    }
+    pub fn pixels(&self, w: u32, h: u32) -> Result<Vec<u8>> {
+        let mut bytes = vec![0; (w * h * 4) as usize];
+        unsafe {
+            self.bitmap
+                .as_ref()
+                .unwrap()
+                .CopyPixels(std::ptr::null(), w * 4, &mut bytes)?;
+        }
+        Ok(bytes)
     }
     pub fn grain(&self, w: f32, h: f32, opacity: f32, frame: u32) {
         if opacity <= 0. {
@@ -277,6 +415,9 @@ impl Canvas {
             self.brush.SetColor(&color(c));
         }
         &self.brush
+    }
+    pub fn cover(&self, url: &str, r: Rect) -> bool {
+        self.covers.borrow_mut().show(&self.rt, url, r)
     }
     pub fn clip(&self, r: Rect) {
         unsafe {
@@ -419,6 +560,21 @@ impl Canvas {
                 ) else {
                     return;
                 };
+                if font == "Segoe UI"
+                    && align == 0
+                    && let Ok(sign) = self.dw.CreateEllipsisTrimmingSign(&format)
+                {
+                    let _ = format.SetTrimming(
+                        &DWRITE_TRIMMING {
+                            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                            ..Default::default()
+                        },
+                        &sign,
+                    );
+                }
+                if formats.len() >= 256 {
+                    formats.clear()
+                }
                 let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 let _ = format.SetTextAlignment(match align {

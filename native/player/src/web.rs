@@ -282,6 +282,13 @@ impl Browser {
             let _ = unsafe { view.web.ExecuteScript(&HSTRING::from(js), &cb) };
         }
     }
+    pub fn visible(&self, visible: bool) {
+        if let Some(inner) = &self.inner
+            && let Some(view) = &inner.borrow().view
+        {
+            let _ = unsafe { view.controller.SetIsVisible(visible) };
+        }
+    }
     pub fn muted(&self, muted: bool) {
         if let Some(inner) = &self.inner
             && let Some(view) = &inner.borrow().view

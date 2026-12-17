@@ -111,12 +111,22 @@ pub fn draw(p: &Player, c: &Canvas, r: Rect, mode: usize, compact: bool) {
     } else {
         p.color("Panel")
     };
-    let label = |r: Rect, t: &str, color| c.text(r, t, "Share Tech Mono", 11., 700, color, 2);
+    let label = |r: Rect, t: &str, color| {
+        c.text(
+            r,
+            t,
+            "Share Tech Mono",
+            11_f32.min((r.2 - 2.) / (t.chars().count().max(1) as f32 * 0.56)),
+            500,
+            color,
+            2,
+        )
+    };
     c.clip(r);
     c.rect(r, p.color("Ground"));
     match mode {
         0 => {
-            let axis = h > 110.;
+            let axis = h > 150.;
             let top = y + if axis { 14. } else { 0. };
             let bottom = y + h - if axis { 22. } else { 0. };
             let center = (top + bottom) * 0.5;

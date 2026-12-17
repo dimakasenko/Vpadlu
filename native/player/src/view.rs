@@ -24,6 +24,7 @@ pub fn slider(c: &Canvas, p: &Player, r: Rect, v: f32) {
     c.rect(Rect(a, b - 2., width, 4.), p.color("Trough"));
     c.rect(Rect(a, b - 2., width * v, 4.), ink);
     let knob = Rect(a + width * v - 5., b - 8., 10., 16.);
+    p.glow(c, knob, ink, 6.);
     c.rect(knob, 0xfffff8f2);
     c.rim(knob, ink, 2.);
 }
@@ -32,11 +33,56 @@ impl Player {
         self.tint(self.design.color(id))
     }
     fn tint(&self, ink: u32) -> u32 {
-        if self.settings.theme == 2 && (ink & 0xffffff) == (self.design.color("Accent") & 0xffffff)
-        {
-            (ink & 0xff000000) | (self.settings.mono & 0xffffff)
-        } else {
-            ink
+        if self.settings.theme != 2 || ink >> 24 == 0 {
+            return ink;
+        }
+        let accent = self.settings.mono;
+        let linear = |x: u32| {
+            let v = (x & 255) as f32 / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let dark =
+            0.2126 * linear(accent >> 16) + 0.7152 * linear(accent >> 8) + 0.0722 * linear(accent)
+                >= 0.179;
+        let (paper, text) = if dark { (9., 250.) } else { (250., 10.) };
+        let tone = |amount: f32, target: u32| -> u32 {
+            let channel =
+                |k: u32| (paper + (((target >> k) & 255) as f32 - paper) * amount).round() as u32;
+            (ink & 0xff000000) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
+        };
+        let rgb = ink & 0xffffff;
+        let base = |key| self.design.color(key) & 0xffffff;
+        if rgb == base("Accent") {
+            return (ink & 0xff000000) | (accent & 0xffffff);
+        }
+        for (key, t) in [("Tile", 0.11), ("Selected", 0.17), ("OnHover", 0.08)] {
+            if rgb == base(key) {
+                return tone(t, accent);
+            }
+        }
+        if rgb & 255 == (rgb >> 8) & 255 && rgb & 255 == rgb >> 16 {
+            let ratio = ((rgb & 255) as f32 - 9.) / 241.;
+            return (ink & 0xff000000)
+                | (((paper + (text - paper) * ratio).round().clamp(0., 255.) as u32) * 0x10101);
+        }
+        ink
+    }
+    fn glow(&self, c: &Canvas, r: Rect, color: u32, radius: f32) {
+        let power = self.settings.glow[self.settings.theme] as f32 / 50.;
+        if power == 0. {
+            return;
+        }
+        for step in (1..=6).rev() {
+            let size = radius * step as f32 / 6. * (0.65 + 0.35 * power);
+            let alpha = ((7 - step) as f32 * 3.2 * power) as u32;
+            c.rect(
+                Rect(r.0 - size, r.1 - size, r.2 + 2. * size, r.3 + 2. * size),
+                (color & 0xffffff) | (alpha << 24),
+            );
         }
     }
     fn frac(&self) -> f32 {
@@ -96,6 +142,13 @@ impl Player {
                 }
                 .into()
             }
+            "OpenQueue" => "再生順 ›".into(),
+            "QueueConsole" if old == "楽曲選択" => {
+                self.song().map_or_else(String::new, |t| t.name.clone())
+            }
+            "QueueConsole" if old.contains("サウンドクラウド") => {
+                self.song().map_or_else(String::new, |t| t.artist.clone())
+            }
             "ClockLabel" if self.length > 0. && !self.wall => "経過時間".into(),
             "ScopeTitle" => {
                 ["同調波形", "出力強度", "周波数履歴"][self.expanded.unwrap_or(0)].into()
@@ -107,6 +160,7 @@ impl Player {
             "SearchHint" if !self.query.is_empty() => String::new(),
             "ProfileHint" if !self.account.is_empty() => String::new(),
             "LikesPlaceholder" if !self.filter.is_empty() => String::new(),
+            "TitleText" if self.detail.is_some() => self.detail.as_ref().unwrap().name.clone(),
             "TitleText" => match self.tab.as_str() {
                 "Likes" => "愛聴曲",
                 "Wave" => "自動選曲",
@@ -125,7 +179,7 @@ impl Player {
                 } else {
                     "SoundCloud"
                 },
-                self.rows.len()
+                self.display_len()
             ),
             "LyricHint" => self.lyrics.hint.clone(),
             _ => old.to_string(),
@@ -174,6 +228,9 @@ impl Player {
                         "LikesQuery" => &self.filter,
                         _ => &self.mono,
                     };
+                    if self.selected && id == self.focus {
+                        c.rect(r, self.color("Selected"));
+                    }
                     c.label(Rect(r.0 + 3., r.1, r.2 - 6., r.3), value, 15., text);
                     if id == self.focus {
                         c.rect(Rect(r.0, r.bottom() - 1., r.2, 1.), accent)
@@ -207,7 +264,11 @@ impl Player {
             }
             return;
         }
-        let choice = if let Some(i) = number(id, "Preset") {
+        let clock = matches!(id, "LocalTime" | "TrackTime");
+        let wall = self.length <= 0. || self.wall;
+        let choice = if id == "EqPower" {
+            Some(self.settings.eq.enabled)
+        } else if let Some(i) = number(id, "Preset") {
             Some(self.settings.eq.preset == PRESETS[i])
         } else if let Some(i) = number(id, "Speed") {
             Some(self.speed == SPEEDS[i])
@@ -222,7 +283,54 @@ impl Player {
         if let Some(old) = &o.text {
             let mut s = self.dynamic(id, old);
             if let Some(on) = choice {
-                ink = if on { selected } else { self.color("Neutral") }
+                let key = if id.starts_with("Speed") {
+                    "Speed"
+                } else {
+                    self.layer()
+                };
+                let area = self.design.bounds(key, id);
+                c.text(
+                    area,
+                    &s,
+                    &o.font,
+                    o.size,
+                    o.weight,
+                    if on { selected } else { self.color("Neutral") },
+                    2,
+                );
+                return;
+            }
+            if clock {
+                ink = if (id == "LocalTime") == wall {
+                    selected
+                } else {
+                    self.color("ClockFrame")
+                }
+            }
+            if id == "QueueConsole" && old == "0:00" {
+                let b = self.design.bounds("QueuePlaying", "QueueConsole");
+                let current = r.0 < b.right() - 173.;
+                s = timestamp(if current { self.elapsed } else { self.length });
+                r = Rect(
+                    if current {
+                        b.right() - 244.
+                    } else {
+                        b.right() - 168.
+                    },
+                    r.1,
+                    62.,
+                    r.3,
+                );
+                c.text(
+                    r,
+                    &s,
+                    &o.font,
+                    o.size,
+                    o.weight,
+                    ink,
+                    if current { 1 } else { 0 },
+                );
+                return;
             }
             if let Some(on) = nav {
                 ink = if on { self.color("NavText") } else { quiet }
@@ -246,11 +354,18 @@ impl Player {
                         })
                         .unwrap_or_default();
                     let value = gains[index];
+                    if value != 0. {
+                        ink = accent
+                    }
+                    r.0 -= 22.;
+                    r.2 += 44.;
                     s = if value == 0. {
                         "0".into()
                     } else {
                         format!("{value:+}")
                     };
+                    c.text(r, &s, &o.font, o.size, o.weight, ink, 2);
+                    return;
                 }
                 "Percent" | "Elapsed" | "ReadGain" | "SpaceValue" | "GrainValue" | "GlowValue"
                 | "QueueSummary" | "EqStatus" | "EqPower" | "MoscowCondition"
@@ -323,6 +438,12 @@ impl Player {
                 }
                 c.pop();
                 return;
+            }
+            if clock && ink >> 24 != 0 {
+                return;
+            }
+            if id == "PlayButton" && o.path.is_empty() {
+                self.glow(c, r, accent, 12.)
             }
             if id == "PlayButton" && !o.path.is_empty() && self.play {
                 c.rect(Rect(r.0 - 2., r.1, 6., r.3), selected);
@@ -412,6 +533,12 @@ impl Player {
                 replacing = true;
                 continue;
             }
+            if o.hit
+                && matches!(o.id.as_str(), "LocalTime" | "TrackTime")
+                && (o.id == "LocalTime") == (self.wall || self.length <= 0.)
+            {
+                c.rect(o.rect, self.color("ClockFrame"))
+            }
             if o.hit {
                 hits.push((o.rect, o.id.clone()));
                 if matches!(
@@ -431,29 +558,14 @@ impl Player {
             self.op(c, o);
         }
     }
+    pub fn row_area(&self) -> Rect {
+        self.design.bounds(self.page(), "LibraryArea")
+    }
     fn draw_rows(&self, c: &Canvas, hits: &mut Vec<(Rect, String)>) {
-        let r = self.design.bounds(self.page(), "LibraryArea");
-        let words: Vec<String> = self
-            .filter
-            .to_lowercase()
-            .replace('ё', "е")
-            .split_whitespace()
-            .map(str::to_string)
-            .collect();
+        let r = self.row_area();
         c.clip(r);
         for (i, (index, t)) in self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                if words.is_empty() {
-                    return true;
-                }
-                let s = format!("{} {}", t.name, t.artist)
-                    .to_lowercase()
-                    .replace('ё', "е");
-                words.iter().all(|w| s.contains(w))
-            })
+            .display_rows()
             .skip(self.scroll)
             .take((r.3 / 58.).ceil() as usize)
             .enumerate()
@@ -481,6 +593,7 @@ impl Player {
                 16.,
                 self.color("Accent"),
             );
+            c.cover(&t.artwork, Rect(row.0 + 47., row.1 + 7., 44., 44.));
             c.text(
                 Rect(row.0 + 106., row.1 + 5., r.2 - 280., 25.),
                 &t.name,
@@ -510,7 +623,10 @@ impl Player {
                 12.,
                 self.color("Quiet"),
             );
-            hits.push((row, format!("Row{index}")));
+            hits.push((
+                Rect(row.0, row.1, row.2, row.3.min(r.bottom() - row.1)),
+                format!("Row{index}"),
+            ));
             if !t.local() {
                 let heart = Rect(row.right() - 44., row.1 + 5., 38., 48.);
                 c.label(
@@ -530,7 +646,12 @@ impl Player {
                     },
                 );
                 if !t.is_playlist {
-                    hits.push((heart, format!("Like{index}")))
+                    if heart.1 < r.bottom() {
+                        hits.push((
+                            Rect(heart.0, heart.1, heart.2, heart.3.min(r.bottom() - heart.1)),
+                            format!("Like{index}"),
+                        ))
+                    }
                 }
             }
         }
@@ -596,6 +717,31 @@ impl Player {
             self.color("Ground"),
         );
         self.scene(c, self.page(), &mut hits);
+        if self.tab == "Search" && !self.query.is_empty() {
+            self.scene(c, "ClearQuery", &mut hits)
+        }
+        if self.tab == "Likes" && !self.filter.is_empty() && !self.connecting {
+            self.scene(c, "ClearLikesQuery", &mut hits)
+        }
+        if let Some(t) = self.song() {
+            let bounds = if self.tab == "Home" {
+                let r = d.bounds("Track", "TrackModule");
+                Rect(r.0 + 1., r.1 + 1., r.3 - 2., r.3 - 2.)
+            } else {
+                d.bounds(self.page(), "NowArt")
+            };
+            if bounds.2 > 0. {
+                c.cover(&t.artwork, bounds);
+            }
+            if self.page() == "QueuePlaying" {
+                let b = d.bounds("QueuePlaying", "QueueConsole");
+                c.cover(&t.artwork, Rect(b.0 + 10., b.1 + 9., 60., 60.));
+                c.rect(
+                    Rect(b.0 + 84., b.bottom() - 13., (b.2 - 352.) * self.frac(), 3.),
+                    self.color("Positive"),
+                );
+            }
+        }
         if self.tab != "Home" && !self.rows.is_empty() && !self.connecting {
             self.draw_rows(c, &mut hits)
         }

@@ -19,6 +19,12 @@ impl Player {
         }
     }
     pub fn type_text(&mut self, s: &str) {
+        if self.selected && s.chars().any(|ch| !ch.is_control() || ch == '\u{8}') {
+            self.selected = false;
+            if let Some(t) = self.edit() {
+                t.clear()
+            }
+        }
         if let Some(t) = self.edit() {
             for ch in s.chars() {
                 if ch == '\u{8}' {
@@ -34,6 +40,7 @@ impl Player {
             self.settings.mono = color
         }
         if self.focus == "LikesQuery" {
+            self.refilter();
             self.scroll = 0
         }
     }
@@ -58,6 +65,11 @@ impl Player {
                 75 => self.tab("Search"),
                 70 if self.tab == "Likes" => self.focus = "LikesQuery".into(),
                 86 => {
+                    let paths = crate::clipboard_files(self.hwnd);
+                    if !paths.is_empty() {
+                        self.add(paths);
+                        return;
+                    }
                     if let Some(s) = crate::paste(self.hwnd) {
                         if self.focus.is_empty() {
                             self.tab("Search");
@@ -66,19 +78,23 @@ impl Player {
                         self.type_text(&s);
                     }
                 }
-                65 => {
-                    if let Some(value) = self.edit() {
-                        value.clear()
-                    }
-                }
+                65 => self.selected = self.edit().is_some(),
                 _ => {}
             }
             return;
         }
         if !self.focus.is_empty() {
+            if k == 46 && self.selected {
+                self.type_text("\u{8}");
+                return;
+            }
+            if matches!(k, 35..=39) {
+                self.selected = false;
+            }
             if k == 13 {
                 match self.focus.as_str() {
                     "Query" => self.search(),
+                    "LikesQuery" => self.play_first(),
                     "Profile" => self.profile(),
                     "MonoHex" => self.action("MonoApply"),
                     _ => {}
@@ -100,6 +116,7 @@ impl Player {
     }
     pub fn action(&mut self, id: &str) {
         self.focus.clear();
+        self.selected = false;
         match id {
             "CloseButton" => unsafe {
                 let _ = PostMessageW(
@@ -156,10 +173,11 @@ impl Player {
             | "LikesSource" | "WeeklySource" => {
                 self.tab(id.trim_end_matches("Tab").trim_end_matches("Source"))
             }
-            "Reload" => self.tab(&self.tab.clone()),
+            "Reload" => self.reload(),
+            "Up" => self.go_back(),
             "More" => self.more(),
             "NextList" => self.shows_next = !self.shows_next,
-            "PlayAll" => self.open_row(0),
+            "PlayAll" => self.play_first(),
             "PlayButton" => {
                 if self.index.is_none() && self.settings.files.is_empty() {
                     crate::choose(self)
@@ -169,6 +187,8 @@ impl Player {
             }
             "RepeatButton" => {
                 self.repeat = !self.repeat;
+                let local = self.local() as usize;
+                self.loops[local] = self.repeat;
                 self.apply()
             }
             "Prev" => self.step(-1),
@@ -219,7 +239,9 @@ impl Player {
                     _ => 2,
                 };
                 self.settings.theme = i;
-                self.design = crate::paint::Design::load(3 * i + self.design.index % 3);
+                let (w, h) = (self.design.w, self.design.h);
+                self.design = crate::paint::Design::load(crate::paint::Design::index(i, w, h));
+                self.design.fit(w, h);
                 self.save();
             }
             "MonoApply" => {
@@ -366,12 +388,19 @@ impl Player {
                         .min(max as i32) as usize;
                     self.lyrics.manual = self.now() + 5000;
                 } else if self.popup.is_empty() && self.tab != "Home" {
-                    let count =
-                        (self.design.bounds(self.page(), "LibraryArea").3 / 58.).floor() as usize;
+                    let count = (self.row_area().3 / 58.).floor().max(1.) as usize;
+                    let len = self.display_len();
                     self.scroll = (self.scroll as i32 - delta * 3)
                         .max(0)
-                        .min(self.rows.len().saturating_sub(count) as i32)
-                        as usize
+                        .min(len.saturating_sub(count) as i32)
+                        as usize;
+                    if delta < 0
+                        && self.scroll + count + 2 >= len
+                        && !self.exhausted
+                        && !self.loading
+                    {
+                        self.more()
+                    }
                 } else if self.popup.is_empty() {
                     self.volume_step(delta)
                 }
