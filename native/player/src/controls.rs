@@ -160,11 +160,7 @@ impl Player {
             "Profile" | "Query" | "LikesQuery" | "MonoHex" => self.focus = id.into(),
             "ProfileGo" => self.profile(),
             "Login" => self.sign_in(),
-            "Forget" => {
-                self.account.clear();
-                self.settings.account.clear();
-                self.save();
-            }
+            "Forget" => self.forget(),
             "LibraryTab" => self.tab(&self.library_tab.clone()),
             "HomeTab" | "DockTrack" | "QueueConsole" => self.tab("Home"),
             "QueueTab" | "DockQueue" | "OpenQueue" => self.tab("Queue"),

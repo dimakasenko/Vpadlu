@@ -514,7 +514,7 @@ fn run() -> Result<()> {
                     redraw = true
                 }
                 if test && genius {
-                    if p.lyrics.data.is_some() || p.now() > 52000 {
+                    if p.lyrics.data.is_some() || p.now() > 68000 {
                         std::fs::write(
                             "lyrics.log",
                             format!(
@@ -589,13 +589,25 @@ fn run() -> Result<()> {
                         let _ = std::fs::write("notice.log", &p.notice);
                         verified |= 8;
                     }
-                    if p.now() > 50000 || verified & 7 == 7 {
+                    if p.now() > 50000 || verified & 7 == 7 && p.elapsed > 2.0 {
+                        std::fs::write(
+                            "artwork.log",
+                            format!(
+                                "URLs={} usable={} queued={}",
+                                p.queue.iter().filter(|t| !t.artwork.is_empty()).count(),
+                                p.queue
+                                    .iter()
+                                    .filter(|t| covers::validate(&t.artwork).is_some())
+                                    .count(),
+                                p.queue.len()
+                            ),
+                        )?;
                         std::fs::write(
                             "online.log",
                             format!(
                                 "covers={} rows={} ready={} playback={} position={} eq={} flags={verified} notice={}",
                                 canvas.covers.borrow().count(),
-                                p.rows.len(),
+                                p.queue.len(),
                                 p.ready,
                                 p.play,
                                 p.elapsed,
@@ -625,6 +637,7 @@ fn run() -> Result<()> {
             let _ = UnregisterHotKey(Some(hwnd), id);
         }
         let _ = KillTimer(Some(hwnd), 1);
+        p.remember(false, false);
         p.save();
         drop(smtc);
         drop(p);

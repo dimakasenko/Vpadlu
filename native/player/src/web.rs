@@ -45,6 +45,7 @@ pub struct Browser {
     pending: Option<String>,
     generation: u64,
     pub target: String,
+    clear: bool,
 }
 impl Browser {
     pub fn close(&mut self) {
@@ -71,7 +72,7 @@ impl Browser {
         let assets = dir.join("Widget");
         if widget {
             std::fs::create_dir_all(&assets)?;
-            let page=TEMPLATE.replace("src=\"https://w.soundcloud.com/player/?url=TRACK_URL","data-src=\"https://w.soundcloud.com/player/?url=TRACK_URL")
+            let page=TEMPLATE.replace("field(s.publisher_metadata?.artist)||field(s.user?.username)","field(s.user?.username)||field(s.publisher_metadata?.artist),s.artwork_url||s.user?.avatar_url||'',s.user?.permalink||''").replace("src=\"https://w.soundcloud.com/player/?url=TRACK_URL","data-src=\"https://w.soundcloud.com/player/?url=TRACK_URL")
                 .replace("const w=SC.Widget(frame)", "frame.src=frame.dataset.src.replace('TRACK_URL',location.hash.substring(1));const w=SC.Widget(frame)");
             std::fs::write(assets.join("index.html"), page)?;
         }
@@ -236,6 +237,12 @@ impl Browser {
             }
         }
     }
+    pub fn forget(&mut self, hwnd: HWND, dir: &Path) -> windows::core::Result<()> {
+        self.close();
+        self.open(hwnd, dir, "about:blank".into(), false)?;
+        self.clear = true;
+        Ok(())
+    }
     pub fn tick(&mut self) -> Vec<Value> {
         let Some(inner) = &self.inner else {
             return vec![];
@@ -249,6 +256,38 @@ impl Browser {
         if let Some(view) = &state.view
             && let Some(url) = self.pending.take()
         {
+            if self.clear {
+                self.clear = false;
+                let sender = Rc::downgrade(inner);
+                let generation = self.generation;
+                let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                    if let Some(s) = sender.upgrade() {
+                        s.borrow_mut().messages.push((
+                            generation,
+                            Value::String(
+                                if result.is_ok() {
+                                    "cleared"
+                                } else {
+                                    "clear failed"
+                                }
+                                .into(),
+                            ),
+                        ))
+                    }
+                    Ok(())
+                }));
+                if unsafe {
+                    view.web
+                        .cast::<ICoreWebView2_13>()
+                        .and_then(|v| v.Profile())
+                        .and_then(|p| p.cast::<ICoreWebView2Profile2>())
+                        .and_then(|p| p.ClearBrowsingDataAll(&handler))
+                }
+                .is_err()
+                {
+                    return vec![Value::String("clear failed".into())];
+                }
+            }
             let _ = unsafe { view.web.Navigate(&HSTRING::from(url)) };
         }
         std::mem::take(&mut state.messages)

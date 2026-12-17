@@ -1,4 +1,5 @@
 mod catalog;
+mod wave;
 use crate::{
     audio::{Audio, Control, Event, Params},
     net,
@@ -261,6 +262,7 @@ pub struct Lyrics {
     attempts: u32,
     at: i64,
     plain: Option<String>,
+    retried: bool,
 }
 pub struct Player {
     pub hwnd: HWND,
@@ -320,6 +322,7 @@ pub struct Player {
     pub ready: bool,
     pub fx_active: bool,
     pub offline: bool,
+    station: wave::Station,
     audio: Option<Audio>,
     last_level: f64,
     analyzer: Option<core::Analyzer>,
@@ -407,6 +410,7 @@ impl Player {
             ready: false,
             fx_active: false,
             offline,
+            station: wave::Station::default(),
             audio: None,
             last_level,
             analyzer: None,
@@ -544,6 +548,7 @@ impl Player {
             }
         }
         if let Some(i) = first {
+            self.stop_station();
             self.tab("Files");
             self.queue = self.settings.files.clone();
             self.start_song(i);
@@ -586,6 +591,7 @@ impl Player {
             self.catalog(&track.link["https://soundcloud.com".len()..], "detail");
             return;
         }
+        self.listen(&track);
         self.audio = None;
         self.widget.close();
         self.analyzer = None;
@@ -628,16 +634,32 @@ impl Player {
         }
     }
     pub fn step(&mut self, step: i32) {
+        self.remember(step == 0, step > 0);
+        let blocked: Vec<u8> = if self.station.active {
+            self.queue
+                .iter()
+                .map(|t| u8::from(self.station.blocked.contains(&t.link)))
+                .collect()
+        } else {
+            vec![]
+        };
         let n = core::select(
             self.index.map_or(-1, |i| i as i32),
             self.queue.len() as i32,
             step,
             self.repeat,
-            false,
-            &[],
+            self.station.active,
+            &blocked,
         );
         if n >= 0 {
             self.start_song(n as usize)
+        } else if n == -4 {
+            self.station.waiting = true;
+            self.widget.close();
+            self.play = false;
+            self.ready = false;
+        } else if n == -2 {
+            self.seek(0.)
         } else if n == -3 && self.index.is_some() {
             self.start_song(self.index.unwrap())
         } else {
@@ -745,6 +767,8 @@ impl Player {
         if self.login {
             self.login = false;
             self.place_login();
+            self.connecting = true;
+            self.library.close();
             return;
         }
         if let Some((grain, glow, color)) = self.backup.take() {
@@ -766,6 +790,11 @@ impl Player {
         }
     }
     pub fn tab(&mut self, tab: &str) {
+        self.station.prefetch = None;
+        self.expanded = None;
+        if self.tab == "Wave" && self.station.started_mix.is_none() && tab != "Wave" {
+            self.stop_station()
+        }
         self.popup("");
         self.filter.clear();
         self.filtered.clear();
@@ -794,6 +823,10 @@ impl Player {
                 }
             }
             "Home" => {}
+            "Wave" if self.station.active => {
+                self.rows = self.queue.clone();
+                self.loading = self.station.waiting;
+            }
             _ => {
                 let account = &self.settings.account;
                 if account.is_empty() {
@@ -814,7 +847,8 @@ impl Player {
         }
     }
     pub fn search(&mut self) {
-        let q = self.query.trim();
+        let query = self.query.clone();
+        let q = query.trim();
         if q.is_empty() {
             self.rows.clear();
             return;
@@ -822,6 +856,7 @@ impl Player {
         if let Some(route) = q.strip_prefix("https://soundcloud.com/")
             && route.split('/').count() == 2
         {
+            self.stop_station();
             self.queue = vec![Song {
                 name: route.split('/').nth(1).unwrap_or("").into(),
                 artist: route.split('/').next().unwrap_or("").into(),
@@ -836,12 +871,36 @@ impl Player {
     }
     pub fn profile(&mut self) {
         if let Some(name) = handle(&self.account) {
+            self.stop_station();
+            self.station.warm.clear();
             self.cache.clear();
             self.settings.account = name;
             self.save();
             self.tab(&self.tab.clone())
         } else {
             self.say("Введите имя профиля SoundCloud")
+        }
+    }
+    pub fn forget(&mut self) {
+        self.remember(false, false);
+        self.stop_station();
+        self.like.close();
+        self.like_task = None;
+        self.cache.clear();
+        self.station = wave::Station::default();
+        self.loading = false;
+        self.login = false;
+        self.connecting = true;
+        self.rows.clear();
+        self.account.clear();
+        self.settings.account.clear();
+        self.save();
+        if self
+            .library
+            .forget(self.hwnd, &self.settings.root.join("Cloud/Site"))
+            .is_err()
+        {
+            self.say("Не удалось очистить сеанс SoundCloud")
         }
     }
     pub fn sign_in(&mut self) {
@@ -874,39 +933,6 @@ impl Player {
             self.like_task = Some((url, !track.is_liked, false));
             self.like_at = self.now();
             self.last_like_poll = self.like_at;
-        }
-    }
-    fn wave(&mut self) {
-        let songs: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|s| !s.is_playlist)
-            .cloned()
-            .collect();
-        let mut artists = HashMap::new();
-        let pool: Vec<_> = songs
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let id = artists.len() as i32;
-                (
-                    *artists.entry(s.artist.to_lowercase()).or_insert(id),
-                    i as i32,
-                )
-            })
-            .collect();
-        let q = json!({"pool":pool,"previous":[],"history":[],"limit":60,"seed":self.start.elapsed().as_nanos() as u64});
-        if let Some(result) = core::request(3, q.to_string().as_bytes())
-            && let Ok(order) = serde_json::from_slice::<Vec<usize>>(&result)
-        {
-            self.rows = order
-                .iter()
-                .filter_map(|i| songs.get(*i).cloned())
-                .collect();
-            if !self.rows.is_empty() {
-                self.queue = self.rows.clone();
-                self.start_song(0);
-            }
         }
     }
 }
@@ -1028,10 +1054,6 @@ impl Player {
             return;
         }
         for v in self.lyrics.browser.tick() {
-            if v.get("check").is_some() {
-                let _ = fs::write("genius-check.log", v.to_string());
-                continue;
-            }
             if v.is_null() {
                 continue;
             }
@@ -1049,6 +1071,7 @@ impl Player {
                         false,
                     );
                     self.lyrics.stage = 3;
+                    self.lyrics.retried = false;
                     self.lyrics.attempts = 0;
                 } else {
                     self.fallback()
@@ -1065,15 +1088,22 @@ impl Player {
             }
         }
         if now >= self.lyrics.at {
+            if self.lyrics.attempts >= 60 && !self.lyrics.retried {
+                self.lyrics.retried = true;
+                self.lyrics.attempts = 0;
+                let url = self.lyrics.browser.target.clone();
+                let _ = self.lyrics.browser.open(
+                    self.hwnd,
+                    &self.settings.root.join("Genius"),
+                    url,
+                    false,
+                );
+            }
             if self.lyrics.attempts >= 72 {
                 self.fallback();
                 return;
             }
             self.lyrics.attempts += 1;
-            if self.lyrics.attempts % 8 == 0 && std::env::args_os().any(|a| a == "--check") {
-                self.lyrics.browser.eval("({check: [document.readyState,location.hostname,document.title,document.links.length,document.querySelectorAll('.mini_card').length]})");
-            }
-            self.lyrics.at = now + 250;
             self.lyrics.browser.eval(if self.lyrics.stage == 2 {
                 web::CARDS
             } else {
@@ -1101,6 +1131,11 @@ impl Player {
                             t.is_liked = want;
                         }
                         self.cache.clear();
+                        if self.tab == "Likes" && !want {
+                            self.rows.retain(|t| t.link != link);
+                            self.refilter();
+                            self.scroll = self.scroll.min(self.display_len().saturating_sub(1));
+                        }
                         self.like_task = None;
                     }
                     _ => {}
@@ -1138,7 +1173,9 @@ impl Player {
             self.weather_at = now + 900000;
             self.weather_task = Some(net::job(net::weather));
         }
+        self.warm_collections(now, visible);
         self.library_tick(now);
+        self.station_tick(now);
         self.lyric_tick(now);
         let mut ended = false;
         while let Some(event) = self.audio.as_ref().and_then(|a| a.rx.try_recv().ok()) {
@@ -1226,6 +1263,17 @@ impl Player {
                         self.say("Эффекты недоступны для этого трека")
                     }
                 }
+                "blocked" if self.station.active => {
+                    if let Some(link) = self.song().map(|s| s.link.clone()) {
+                        self.station.blocked.insert(link);
+                    }
+                    self.step(1);
+                    break;
+                }
+                "WebView2 error" => {
+                    self.say("Не удалось запустить плеер SoundCloud");
+                    self.play = false;
+                }
                 "blocked" => {
                     self.say("SoundCloud не разрешил воспроизведение трека");
                     self.play = false
@@ -1240,6 +1288,11 @@ impl Player {
                         if !net::text(&arg[1]).is_empty() {
                             t.artist = net::text(&arg[1]).into()
                         }
+                        if let Some(url) = arg.get(2).and_then(|v| v.as_str())
+                            && crate::covers::validate(url).is_some()
+                        {
+                            t.artwork = url.into()
+                        }
                     }
                 }
                 "spectrum" => {
@@ -1249,6 +1302,11 @@ impl Player {
                 }
                 _ => {}
             }
+        }
+        if self.play && !self.local() && !self.ready && now - self.progress_at > 30000 {
+            self.widget.close();
+            self.play = false;
+            self.say("SoundCloud не запустил трек. Нажмите ещё раз для повтора.");
         }
         let meter =
             visible && self.play && (self.tab == "Home" || self.popup == "Eq" || self.offline);
@@ -1294,7 +1352,12 @@ impl Player {
         }
     }
     pub fn open_row(&mut self, i: usize) {
-        if let Some(t) = self.rows.get(i) {
+        if let Some(t) = self.rows.get(i).cloned() {
+            if self.station.active && matches!(self.tab.as_str(), "Wave" | "Queue") {
+                self.start_song(i);
+                return;
+            }
+            self.stop_station();
             if t.is_playlist {
                 self.previous_scroll = self.scroll;
                 self.detail = Some(t.clone());

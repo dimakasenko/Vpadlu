@@ -16,6 +16,10 @@ fn fold(text: &str) -> String {
 pub(super) fn script(route: &str, mode: &str) -> String {
     let expected = route.split('?').next().unwrap().replace("%3A", ":");
     let list = web::LIST
+        .replace(
+            "const art=img?.style",
+            "const art=row.querySelector('img[src*=\"sndcdn.com\"]')?.src||img?.style",
+        )
         .replace("EXPECTED", &json!(expected).to_string())
         .replace("MODE", &json!(mode).to_string());
     if let Some((_, query)) = route.split_once('?') {
@@ -123,6 +127,9 @@ impl Player {
     }
     pub fn reload(&mut self) {
         self.cache.remove(&self.route);
+        if self.tab == "Wave" {
+            self.stop_station()
+        }
         if let Some(t) = &self.detail {
             self.catalog(&t.link.clone()["https://soundcloud.com".len()..], "detail")
         } else {
@@ -188,6 +195,10 @@ impl Player {
     fn completed(&mut self) {
         self.loading = false;
         self.exhausted = self.rows.len() <= self.pages;
+        if self.tab == "Wave" && self.rows.is_empty() {
+            self.wave();
+            return;
+        }
         if self.rows.is_empty() {
             self.say(if self.tab == "Search" {
                 "По этому запросу треков не найдено"
@@ -215,9 +226,17 @@ impl Player {
     }
     pub(super) fn catalog_tick(&mut self, now: i64) {
         for msg in self.library.tick() {
-            if msg.get("check").is_some() {
-                let _ = fs::write("catalog-check.log", msg.to_string());
+            if self.preloaded(&msg) {
                 continue;
+            }
+            if msg == "cleared" || msg == "clear failed" {
+                self.library.close();
+                self.say(if msg == "cleared" {
+                    "Профиль отключён"
+                } else {
+                    "Не удалось очистить сеанс SoundCloud"
+                });
+                return;
             }
             if msg == "WebView2 error" {
                 self.loading = false;
@@ -236,6 +255,7 @@ impl Player {
                     break;
                 }
             } else if self.loading
+                && !(self.tab == "Wave" && self.station.active)
                 && let Ok(rows) = serde_json::from_value::<Vec<Song>>(msg)
             {
                 let before = self.rows.len();
@@ -266,7 +286,9 @@ impl Player {
         if self.login {
             self.place_login()
         }
-        if now >= self.next_scan && (self.login || self.loading) {
+        if now >= self.next_scan
+            && (self.login || self.loading && !(self.tab == "Wave" && self.station.active))
+        {
             self.next_scan = now + 350;
             if self.login {
                 self.library.eval("location.origin==='https://soundcloud.com' ? document.querySelector('a.header__userNavUsername,a.userNav__username,.header__userNav a[href^=\"/\"]')?.pathname?.slice(1) : null")
@@ -274,9 +296,6 @@ impl Player {
                 self.completed()
             } else {
                 self.scans += 1;
-                if self.scans % 6 == 0 && std::env::args_os().any(|a| a == "--check-online") {
-                    self.library.eval("({check:[location.href,document.readyState,document.title,document.links.length,document.querySelectorAll('.soundTitle__title').length]})")
-                }
                 self.library.eval(&self.search_script)
             }
         }

@@ -728,7 +728,12 @@ impl Player {
                 let r = d.bounds("Track", "TrackModule");
                 Rect(r.0 + 1., r.1 + 1., r.3 - 2., r.3 - 2.)
             } else {
-                d.bounds(self.page(), "NowArt")
+                let b = d.bounds(self.page(), "NowArt");
+                if b.2 == 0. && b.0 > 0. {
+                    Rect(b.0 - 24., b.1 - 24., 48., 48.)
+                } else {
+                    b
+                }
             };
             if bounds.2 > 0. {
                 c.cover(&t.artwork, bounds);
@@ -744,6 +749,15 @@ impl Player {
         }
         if self.tab != "Home" && !self.rows.is_empty() && !self.connecting {
             self.draw_rows(c, &mut hits)
+        }
+        if self.tab == "Likes" && !self.filter.is_empty() && self.display_len() == 0 {
+            let r = self.row_area();
+            c.label(
+                Rect(r.0 + 12., r.1 + 12., r.2 - 20., 32.),
+                "一致する曲がありません  /  Ничего не найдено",
+                14.,
+                self.color("Quiet"),
+            );
         }
         if self.loading {
             let x = (self.now() % 1800) as f32 / 1800. * (d.w - 170.);

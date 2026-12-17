@@ -74,6 +74,21 @@ pub fn run() -> Result<()> {
     p.rows = p.queue.clone();
     snapshot(&mut p, &c, "search")?;
     p.tab("Home");
+    // Match the WPF search rules for Unicode, word order and separate loop policies.
+    p.tab = "Likes".into();
+    p.rows = p.queue.clone();
+    p.rows[0].artist = "Ёлка ＡＢＣ".into();
+    p.action("LikesQuery");
+    p.type_text("abc елка");
+    assert_eq!(p.display_len(), 1);
+    p.key(65, true, false);
+    p.type_text("другой");
+    assert_eq!(p.display_len(), 0);
+    p.action("ClearLikesQuery");
+    assert_eq!(p.display_len(), 1);
+    p.action("RepeatButton");
+    assert_eq!(p.loops, [false, true]);
+    p.tab("Home");
     for i in 0..15 {
         p.design = Design::load(i);
         p.settings.theme = i / 5;
@@ -91,10 +106,22 @@ pub fn run() -> Result<()> {
             }
         }
         p.popup.clear();
+        for section in [
+            "Files", "Queue", "Likes", "Daily", "Weekly", "Sets", "Search", "Wave",
+        ] {
+            p.tab = section.into();
+            p.rows = p.queue.clone();
+            p.render(&target)?;
+            let r = p.row_area();
+            if r.2 <= 0. || r.3 <= 0. || p.hit(r.0 + 32., r.1 + 24.) != "Row0" {
+                return Err(Error::new(HRESULT(-1), format!("{} {}", section, i)));
+            }
+        }
+        p.tab("Home");
         if i % 5 == 0 {
             snapshot(&mut p, &target, &format!("small-{i}"))?;
         }
     }
-    std::fs::write("ui.log", "15 layouts x 5 panels passed")?;
+    std::fs::write("ui.log", "15 layouts x 13 panels passed")?;
     Ok(())
 }
