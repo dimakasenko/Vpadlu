@@ -63,6 +63,9 @@ impl Browser {
         let lyrics = url.starts_with("https://genius.com/");
         self.pending = Some(url);
         if self.inner.is_some() {
+            if !lyrics {
+                self.visible(true)
+            }
             return Ok(());
         }
         let state = Rc::new(RefCell::new(State::default()));

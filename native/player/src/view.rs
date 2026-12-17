@@ -170,6 +170,9 @@ impl Player {
                 _ => old,
             }
             .into(),
+            "Sub" if self.tab == "Search" && self.artists.all => {
+                format!("ARTISTS    /    {:02}", self.artists.list.len())
+            }
             "Sub" if !self.rows.is_empty() => format!(
                 "{}   ·   {}",
                 if self.tab == "Files" {
@@ -282,6 +285,9 @@ impl Player {
         };
         if let Some(old) = &o.text {
             let mut s = self.dynamic(id, old);
+            if matches!(id, "DashboardArtist" | "NowBy") && self.hover == "ArtistNow" {
+                ink = accent;
+            }
             if let Some(on) = choice {
                 let key = if id.starts_with("Speed") {
                     "Speed"
@@ -559,7 +565,15 @@ impl Player {
         }
     }
     pub fn row_area(&self) -> Rect {
-        self.design.bounds(self.page(), "LibraryArea")
+        if self.tab == "Artist" {
+            return self.artist_area();
+        }
+        let mut r = self.design.bounds(self.page(), "LibraryArea");
+        if self.tab == "Search" && self.artists.strip() && !self.artists.all {
+            r.1 += 80.;
+            r.3 -= 80.
+        }
+        r
     }
     fn draw_rows(&self, c: &Canvas, hits: &mut Vec<(Rect, String)>) {
         let r = self.row_area();
@@ -603,15 +617,26 @@ impl Player {
                 self.color("Text"),
                 0,
             );
+            let by = Rect(row.0 + 106., row.1 + 28., r.2 - 280., 22.);
             c.label(
-                Rect(row.0 + 106., row.1 + 28., r.2 - 280., 22.),
+                by,
                 &t.artist,
                 12.,
-                self.color("Quiet"),
+                if self.hover == format!("Author{index}") {
+                    self.color("Accent")
+                } else {
+                    self.color("Quiet")
+                },
             );
             c.label(
                 Rect(row.right() - 150., row.1, 98., 58.),
-                if t.local() {
+                if t.is_playlist && self.tab == "Artist" {
+                    if self.artists.section == 2 {
+                        "ALBUM"
+                    } else {
+                        "PLAYLIST"
+                    }
+                } else if t.local() {
                     if t.link.to_lowercase().ends_with("mp3") {
                         "MP3"
                     } else {
@@ -628,6 +653,13 @@ impl Player {
                 format!("Row{index}"),
             ));
             if !t.local() {
+                if by.1 < r.bottom() && self.tab != "Artist" && !t.is_playlist {
+                    let width = (t.artist.chars().count() as f32 * 8. + 12.).min(by.2);
+                    hits.push((
+                        Rect(by.0, by.1, width, by.3.min(r.bottom() - by.1)),
+                        format!("Author{index}"),
+                    ))
+                }
                 let heart = Rect(row.right() - 44., row.1 + 5., 38., 48.);
                 c.label(
                     heart,
@@ -723,7 +755,37 @@ impl Player {
         if self.tab == "Likes" && !self.filter.is_empty() && !self.connecting {
             self.scene(c, "ClearLikesQuery", &mut hits)
         }
+        if self.tab == "Artist" {
+            self.draw_profile(c, &mut hits)
+        }
+        if self.tab == "Search" && self.artists.strip() {
+            self.people_panel(c, &mut hits)
+        }
         if let Some(t) = self.song() {
+            if !t.local() && !(self.tab == "Home" && self.expanded.is_some()) && !self.connecting {
+                let b = if self.tab == "Home" {
+                    d.bounds("Track", "DashboardArtist")
+                } else {
+                    d.bounds(self.page(), "NowBy")
+                };
+                if b.2 > 0.
+                    && (self.tab != "Artist"
+                        || !t.link.starts_with(&format!(
+                            "https://soundcloud.com/{}/",
+                            self.artists.profile.handle
+                        )))
+                {
+                    hits.push((
+                        Rect(
+                            b.0,
+                            b.1 - 2.,
+                            (t.artist.chars().count() as f32 * 8.5 + 16.).min(b.2),
+                            b.3 + 6.,
+                        ),
+                        "ArtistNow".into(),
+                    ));
+                }
+            }
             let bounds = if self.tab == "Home" {
                 let r = d.bounds("Track", "TrackModule");
                 Rect(r.0 + 1., r.1 + 1., r.3 - 2., r.3 - 2.)
@@ -747,7 +809,12 @@ impl Player {
                 );
             }
         }
-        if self.tab != "Home" && !self.rows.is_empty() && !self.connecting {
+        if self.tab != "Home"
+            && !self.rows.is_empty()
+            && !self.connecting
+            && !(self.tab == "Search" && self.artists.all)
+            && !(self.tab == "Artist" && self.artists.info())
+        {
             self.draw_rows(c, &mut hits)
         }
         if self.tab == "Likes" && !self.filter.is_empty() && self.display_len() == 0 {
@@ -759,7 +826,7 @@ impl Player {
                 self.color("Quiet"),
             );
         }
-        if self.loading {
+        if self.loading || self.tab == "Search" && self.artists.loading {
             let x = (self.now() % 1800) as f32 / 1800. * (d.w - 170.);
             c.rect(Rect(x, 44., 170., 3.), self.color("Accent"))
         }

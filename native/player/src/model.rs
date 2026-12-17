@@ -1,3 +1,4 @@
+pub mod artists;
 mod catalog;
 mod wave;
 use crate::{
@@ -271,6 +272,7 @@ pub struct Player {
     pub width: u32,
     pub height: u32,
     pub tab: String,
+    pub artists: artists::Artists,
     pub popup: String,
     pub library_tab: String,
     pub expanded: Option<usize>,
@@ -308,6 +310,7 @@ pub struct Player {
     pub play: bool,
     pub speed: f64,
     pub queue: Vec<Song>,
+    queue_route: String,
     pub index: Option<usize>,
     pub rows: Vec<Song>,
     pub scroll: usize,
@@ -335,6 +338,7 @@ pub struct Player {
     search_script: String,
     next_scan: i64,
     scans: u32,
+    stable_scans: u32,
     revision: u32,
     weather_task: Option<Receiver<[String; 4]>>,
     weather_at: i64,
@@ -359,6 +363,7 @@ impl Player {
             width,
             height,
             tab: "Home".into(),
+            artists: Default::default(),
             popup: String::new(),
             library_tab: "Files".into(),
             expanded: None,
@@ -396,6 +401,7 @@ impl Player {
             play: false,
             speed: 1.,
             queue: vec![],
+            queue_route: String::new(),
             index: None,
             rows: vec![],
             scroll: 0,
@@ -423,6 +429,7 @@ impl Player {
             search_script: String::new(),
             next_scan: 0,
             scans: 0,
+            stable_scans: 0,
             revision: 0,
             weather_task: None,
             weather_at: 0,
@@ -464,7 +471,11 @@ impl Player {
                     "Home"
                 }
             }
+            "Artist" => "QueueList",
             "Search" => {
+                if self.artists.strip() {
+                    return "SearchList";
+                }
                 if self.rows.is_empty() {
                     "Search"
                 } else {
@@ -550,6 +561,7 @@ impl Player {
         if let Some(i) = first {
             self.stop_station();
             self.tab("Files");
+            self.queue_route.clear();
             self.queue = self.settings.files.clone();
             self.start_song(i);
             self.save();
@@ -781,6 +793,10 @@ impl Player {
         } else if self.focus == "LikesQuery" {
             self.filter.clear();
             self.focus.clear()
+        } else if self.tab == "Artist" {
+            self.artist_back()
+        } else if self.tab == "Search" && self.artists.all {
+            self.artists.all = false;
         } else if self.detail.is_some() {
             self.go_back()
         } else if self.expanded.is_some() {
@@ -790,6 +806,7 @@ impl Player {
         }
     }
     pub fn tab(&mut self, tab: &str) {
+        self.artists.leave(tab);
         self.station.prefetch = None;
         self.expanded = None;
         if self.tab == "Wave" && self.station.started_mix.is_none() && tab != "Wave" {
@@ -818,9 +835,7 @@ impl Player {
             "Queue" => self.rows = self.queue.clone(),
             "Search" => {
                 self.focus = "Query".into();
-                if !self.query.trim().is_empty() {
-                    self.search()
-                }
+                self.search();
             }
             "Home" => {}
             "Wave" if self.station.active => {
@@ -850,13 +865,27 @@ impl Player {
         let query = self.query.clone();
         let q = query.trim();
         if q.is_empty() {
+            self.find_artists(q);
+            self.loading = false;
+            self.route.clear();
             self.rows.clear();
+            return;
+        }
+        if let Some(id) = q.strip_prefix("https://soundcloud.com/").and_then(handle) {
+            self.query.clear();
+            self.open_artist(artists::Artist {
+                handle: id.clone(),
+                name: id,
+                ..Default::default()
+            });
             return;
         }
         if let Some(route) = q.strip_prefix("https://soundcloud.com/")
             && route.split('/').count() == 2
         {
             self.stop_station();
+            self.queue_route.clear();
+            self.query.clear();
             self.queue = vec![Song {
                 name: route.split('/').nth(1).unwrap_or("").into(),
                 artist: route.split('/').next().unwrap_or("").into(),
@@ -867,6 +896,7 @@ impl Player {
             self.tab("Home");
             return;
         }
+        self.find_artists(q);
         self.catalog(&format!("/search/sounds?q={}", web::encode(q)), "search");
     }
     pub fn profile(&mut self) {
@@ -882,6 +912,8 @@ impl Player {
         }
     }
     pub fn forget(&mut self) {
+        self.artists = Default::default();
+        self.queue_route.clear();
         self.remember(false, false);
         self.stop_station();
         self.like.close();
@@ -1104,6 +1136,7 @@ impl Player {
                 return;
             }
             self.lyrics.attempts += 1;
+            self.lyrics.at = now + 250;
             self.lyrics.browser.eval(if self.lyrics.stage == 2 {
                 web::CARDS
             } else {
@@ -1173,8 +1206,10 @@ impl Player {
             self.weather_at = now + 900000;
             self.weather_task = Some(net::job(net::weather));
         }
+        self.people_tick(now);
         self.warm_collections(now, visible);
         self.library_tick(now);
+        self.sync_artist_queue();
         self.station_tick(now);
         self.lyric_tick(now);
         let mut ended = false;
@@ -1357,12 +1392,23 @@ impl Player {
                 self.start_song(i);
                 return;
             }
-            self.stop_station();
             if t.is_playlist {
+                if self.tab == "Artist" {
+                    self.open_album(t);
+                    return;
+                }
                 self.previous_scroll = self.scroll;
                 self.detail = Some(t.clone());
                 self.catalog(&t.link.clone()["https://soundcloud.com".len()..], "detail");
                 return;
+            }
+            self.stop_station();
+            if self.tab != "Queue" {
+                self.queue_route = if self.tab == "Artist" {
+                    self.route.clone()
+                } else {
+                    String::new()
+                };
             }
             self.queue = self
                 .display_rows()

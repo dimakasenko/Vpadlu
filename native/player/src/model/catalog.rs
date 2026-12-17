@@ -158,8 +158,9 @@ impl Player {
         }
         self.navigate();
     }
-    fn navigate(&mut self) {
+    pub(super) fn navigate(&mut self) {
         self.loading = true;
+        self.stable_scans = 0;
         self.next_scan = self.now() + 250;
         self.scans = 0;
         if let Err(e) = self.library.open(
@@ -181,22 +182,30 @@ impl Player {
         {
             return;
         }
+        self.stable_scans = 0;
         self.pages = self.rows.len();
         self.exhausted = false;
         if self.library.target != format!("https://soundcloud.com{}", self.route) {
             self.navigate();
             return;
         }
+        self.library.visible(true);
         self.library.eval(web::SCROLL);
         self.scans = 0;
         self.loading = true;
         self.next_scan = self.now() + 600;
     }
     fn completed(&mut self) {
+        self.library.visible(false);
         self.loading = false;
         self.exhausted = self.rows.len() <= self.pages;
         if self.tab == "Wave" && self.rows.is_empty() {
             self.wave();
+            return;
+        }
+        if self.rows.is_empty()
+            && (self.tab == "Artist" || self.tab == "Search" && self.artists.strip())
+        {
             return;
         }
         if self.rows.is_empty() {
@@ -244,6 +253,7 @@ impl Player {
                 self.say("Не удалось открыть SoundCloud");
                 return;
             }
+            let msg = self.artist_results(msg);
             if self.login {
                 self.place_login();
                 if let Some(user) = msg.as_str().and_then(handle) {
@@ -262,7 +272,21 @@ impl Player {
                 let count = rows.len();
                 merge(&mut self.rows, rows);
                 self.refilter();
-                if self.rows.len() > self.pages && self.scans >= 5 && before == self.rows.len() {
+                // SoundCloud first exposes a short album preview. A bottom scroll
+                // wakes its lazy track list. Wait for several identical counts.
+                self.stable_scans = if before == self.rows.len() && count > 0 {
+                    self.stable_scans + 1
+                } else {
+                    0
+                };
+                let detail = self.detail.is_some() || self.artists.album.is_some();
+                if detail && self.stable_scans == 1 {
+                    self.library.eval(web::SCROLL)
+                }
+                if self.rows.len() > self.pages
+                    && self.scans >= 5
+                    && self.stable_scans >= if detail { 6 } else { 2 }
+                {
                     self.completed();
                     break;
                 }
@@ -274,6 +298,7 @@ impl Player {
                     self.library.eval(web::SCROLL)
                 }
                 if self.scans >= 16
+                    && self.stable_scans >= 3
                     && self.pages > 0
                     && count >= self.pages
                     && before == self.rows.len()

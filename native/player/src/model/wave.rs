@@ -114,6 +114,7 @@ impl Player {
         self.station.script.clear();
     }
     pub(super) fn wave(&mut self) {
+        self.queue_route.clear();
         self.stop_station();
         self.station.roots = self
             .rows

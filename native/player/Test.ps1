@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Network,[switch]$Artists,[string]$AudioFile="build\rust-tools\long.mp3")
+param([switch]$Network,[switch]$Artists,[switch]$Collection,[string]$AudioFile="build\rust-tools\long.mp3")
 $ErrorActionPreference='Stop'
 Push-Location (Resolve-Path "$PSScriptRoot/../..")
 try{
@@ -13,6 +13,27 @@ try{
         $process=Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -WorkingDirectory $dir -PassThru
         [pscustomobject]@{Name=$name;Process=$process;Dir=$dir;Checks=$checks}
     }
+    # Reuse a short PCM period at zero output volume to cover the WAV decoder,
+    # automatic local repeat and mono-to-stereo routing independently of MP3.
+    $waveFile=Join-Path $qa 'loop.wav'
+    $writer=[IO.BinaryWriter]::new([IO.File]::Create($waveFile))
+    try {
+        $frames=44100
+        $writer.Write([Text.Encoding]::ASCII.GetBytes('RIFF'))
+        $writer.Write([int](36+2*$frames))
+        $writer.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt '))
+        $writer.Write([int]16)
+        $writer.Write([int16]1)
+        $writer.Write([int16]1)
+        $writer.Write([int]44100)
+        $writer.Write([int]88200)
+        $writer.Write([int16]2)
+        $writer.Write([int16]16)
+        $writer.Write([Text.Encoding]::ASCII.GetBytes('data'))
+        $writer.Write([int](2*$frames))
+        for($i=0;$i -lt $frames;$i++){$writer.Write([int16](4800*[Math]::Sin(2*[Math]::PI*440*$i/44100)))}
+    } finally {$writer.Dispose()}
+    $jobs+=Start-PlayerCheck 'wav' @('--check',('"'+$waveFile+'"')) @{'check'='flags=31 ready=true play=true duration=1 .*speed=1.25 eq=SURROUND'}
     $jobs+=Start-PlayerCheck 'ui' @('--check-ui') @{'ui'='passed'}
     if (!(Test-Path $AudioFile)){$AudioFile='tests/Fixtures/tone.mp3'}
     $jobs+=Start-PlayerCheck 'audio' @('--check','--check-media',('"'+(Resolve-Path $AudioFile).Path+'"')) @{'check'='flags=31 ready=true play=true.*speed=1.25 eq=SURROUND';'media'='Ok\(\(\)\)'}
@@ -20,11 +41,13 @@ try{
         $jobs+=Start-PlayerCheck 'online' @('--check-online') @{'online'='covers=\d+ rows=[1-9]\d* ready=true playback=true .*eq=true flags=7\b'}
         $jobs+=Start-PlayerCheck 'genius' @('--check','--genius','"умрувмае - кара.mp3"') @{'lyrics'='lines=[1-9]\d* .*source=Genius .*matched=true'} $true
     }
+    if($Collection){$jobs+=Start-PlayerCheck 'collection' @('--check-collection') @{'collection'='likes=[1-9]\d* recommendations=[1-9]\d* queue=[1-9]\d* playing=true ready=true'}}
     if($Artists){$jobs+=Start-PlayerCheck 'artists' @('--check-artists') @{'artists'='passed'}}
     $fail=@()
     foreach($job in $jobs){
         $p=$job.Process
-        if(!$p.WaitForExit(75000)){$p.Kill();$fail+=$job.Name;continue}
+        $timeout=if($job.Name -eq 'artists'){180000}else{85000}
+        if(!$p.WaitForExit($timeout)){$p.Kill();$fail+=$job.Name;continue}
         if($p.ExitCode -ne 0){$fail+=$job.Name}
         foreach($key in $job.Checks.Keys){
             $log=Get-Content -Raw -Path "$($job.Dir)/$key.log" -ErrorAction SilentlyContinue

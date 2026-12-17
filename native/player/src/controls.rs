@@ -1,3 +1,4 @@
+use crate::model::artists::Artist;
 use crate::{
     model::{PRESETS, Player, SPEEDS, hex},
     paint::Rect,
@@ -63,7 +64,10 @@ impl Player {
             match k {
                 79 => crate::choose(self),
                 75 => self.tab("Search"),
-                70 if self.tab == "Likes" => self.focus = "LikesQuery".into(),
+                70 if self.tab == "Likes" && self.detail.is_none() && !self.connecting => {
+                    self.focus = "LikesQuery".into();
+                    self.selected = true
+                }
                 86 => {
                     let paths = crate::clipboard_files(self.hwnd);
                     if !paths.is_empty() {
@@ -158,6 +162,23 @@ impl Player {
                 self.scroll = 0;
             }
             "Profile" | "Query" | "LikesQuery" | "MonoHex" => self.focus = id.into(),
+            "ArtistNow" => {
+                if let Some(a) = self.song().and_then(Artist::from_track) {
+                    self.open_artist(a)
+                }
+            }
+            "ArtistBack" => self.artist_back(),
+            "ShowPeople" => self.artists.all = true,
+            "ShowTracks" => self.artists.all = false,
+            "ArtistCloud" => self.open_artist_link(None),
+            "ArtistRetry" => {
+                self.cache.remove(&self.route);
+                if let Some(t) = self.artists.album.clone() {
+                    self.open_album(t)
+                } else {
+                    self.artist_section(self.artists.section)
+                }
+            }
             "ProfileGo" => self.profile(),
             "Login" => self.sign_in(),
             "Forget" => self.forget(),
@@ -249,6 +270,22 @@ impl Player {
                 }
             }
             _ => {
+                if let Some(i) = num(id, "Person")
+                    && let Some(a) = self.artists.list.get(i).cloned()
+                {
+                    self.open_artist(a)
+                }
+                if let Some(i) = num(id, "Author")
+                    && let Some(a) = self.rows.get(i).and_then(Artist::from_track)
+                {
+                    self.open_artist(a)
+                }
+                if let Some(i) = num(id, "Section") {
+                    self.artist_section(i)
+                }
+                if let Some(i) = num(id, "External") {
+                    self.open_artist_link(Some(i))
+                }
                 if let Some(i) = num(id, "Speed") {
                     self.speed = SPEEDS[i];
                     self.apply();
@@ -385,6 +422,22 @@ impl Player {
                     self.lyrics.manual = self.now() + 5000;
                 } else if self.popup.is_empty() && self.tab != "Home" {
                     let count = (self.row_area().3 / 58.).floor().max(1.) as usize;
+                    if self.tab == "Search" && self.artists.all {
+                        self.artists.offset = (self.artists.offset as i32 - delta * 3)
+                            .max(0)
+                            .min(self.artists.list.len().saturating_sub(count) as i32)
+                            as usize;
+                        if self.artists.offset + count + 2 >= self.artists.list.len() {
+                            self.people_more()
+                        }
+                        return;
+                    }
+                    if self.tab == "Artist" && self.artists.info() {
+                        self.artists.info_offset = ((self.artists.info_offset as i32 - 3 * delta)
+                            .max(0) as usize)
+                            .min(self.info_max());
+                        return;
+                    }
                     let len = self.display_len();
                     self.scroll = (self.scroll as i32 - delta * 3)
                         .max(0)

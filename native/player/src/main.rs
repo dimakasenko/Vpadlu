@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod artist_view;
 mod audio;
 mod controls;
 mod covers;
@@ -150,6 +151,7 @@ fn context_menu(p: &mut Player) {
 thread_local! {
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
     static QUEUE:RefCell<Vec<(u32,usize,isize)>>=const{RefCell::new(Vec::new())};
+    static HAND:Cell<bool>=const{Cell::new(false)};
     static DRAG_AREA:Cell<(i32,i32,i32)>=const{Cell::new((500,796,44))};
 }
 fn coords(value: isize) -> (i32, i32) {
@@ -158,6 +160,12 @@ fn coords(value: isize) -> (i32, i32) {
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_SETCURSOR if l.0 as u16 == HTCLIENT as u16 && HAND.get() => {
+                if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+                    SetCursor(Some(cursor));
+                    return LRESULT(1);
+                }
+            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_NCCALCSIZE if w.0 != 0 => return LRESULT(0),
             WM_PAINT => {
@@ -237,7 +245,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_MOUSEMOVE | WM_MOUSEWHEEL
             | WM_KEYDOWN | WM_CHAR | WM_HOTKEY | WM_SIZE | WM_DROPFILES | WM_CLOSE | WM_TIMER
-            | WM_RBUTTONUP | WM_CAPTURECHANGED => {
+            | WM_XBUTTONUP | WM_RBUTTONUP | WM_CAPTURECHANGED => {
                 if ACTIVE.get() {
                     QUEUE.with_borrow_mut(|q| {
                         if msg == WM_MOUSEMOVE && q.last().is_some_and(|t| t.0 == msg) {
@@ -261,7 +269,10 @@ fn run() -> Result<()> {
         return ui_check::run();
     }
     let test = args.iter().any(|a| a == "--check");
-    let online = args.iter().any(|a| a == "--check-online");
+    let artists = args.iter().any(|a| a == "--check-artists");
+    let collection = args.iter().any(|a| a == "--check-collection");
+    let online = artists || collection || args.iter().any(|a| a == "--check-online");
+    let mut artist_check = ui_check::ArtistCheck::new();
     let genius = args.iter().any(|a| a == "--genius");
     let root = if test || online {
         std::env::current_dir()?.join("Data")
@@ -377,9 +388,13 @@ fn run() -> Result<()> {
         if !paths.is_empty() {
             p.add(paths)
         }
-        if online {
+        if collection {
+            p.tab("Likes");
+            p.account = "forss".into();
+            p.profile();
+        } else if online {
             p.tab("Search");
-            p.query = "ambient music".into();
+            p.query = if artists { "odesza" } else { "ambient music" }.into();
             p.search()
         }
         ACTIVE.set(true);
@@ -428,6 +443,14 @@ fn run() -> Result<()> {
                             canvas.resize(p.width, p.height)?;
                         }
                     }
+                    WM_XBUTTONUP
+                        if (key >> 16) == 1
+                            && (p.tab == "Artist"
+                                || p.detail.is_some()
+                                || p.tab == "Search" && p.artists.all) =>
+                    {
+                        p.escape()
+                    }
                     WM_KEYDOWN => p.key(
                         key as u32,
                         GetKeyState(VK_CONTROL.0 as i32) < 0,
@@ -464,6 +487,13 @@ fn run() -> Result<()> {
                         p.pointer(
                             x as f32 * p.design.w / p.width as f32,
                             y as f32 * p.design.h / p.height as f32,
+                        );
+                        HAND.set(
+                            !p.hover.is_empty()
+                                && !matches!(
+                                    p.hover.as_str(),
+                                    "Query" | "Profile" | "LikesQuery" | "MonoHex"
+                                ),
                         );
                         if m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK {
                             p.down(m == WM_LBUTTONDBLCLK);
@@ -570,7 +600,37 @@ fn run() -> Result<()> {
                         quit = true;
                     }
                 }
-                if online {
+                if collection {
+                    if p.tab == "Likes" && !p.loading {
+                        verified = p.rows.len();
+                        p.tab("Wave");
+                    }
+                    if p.now() > 73000
+                        || p.tab == "Wave" && !p.loading && p.ready && p.elapsed > 0.3
+                    {
+                        let likes = p.cache.get("/forss/likes").map(|v| &v.1);
+                        let fresh = p
+                            .queue
+                            .iter()
+                            .filter(|s| {
+                                likes.is_none_or(|rows| !rows.iter().any(|t| t.link == s.link))
+                            })
+                            .count();
+                        std::fs::write(
+                            "collection.log",
+                            format!(
+                                "likes={verified} recommendations={fresh} queue={} playing={} ready={} notice={}",
+                                p.queue.len(),
+                                p.play,
+                                p.ready,
+                                p.notice
+                            ),
+                        )?;
+                        quit = true;
+                    }
+                } else if artists {
+                    quit = artist_check.tick(&mut p);
+                } else if online {
                     if p.now() > 1000 && !p.loading && !p.rows.is_empty() && p.song().is_none() {
                         p.settings.eq.preset = "SURROUND".into();
                         p.open_row(0);
@@ -657,8 +717,13 @@ fn main() {
             })
     };
     if let Err(e) = result {
-        if std::env::args_os().any(|a| a == "--check" || a == "--check-online" || a == "--check-ui")
-        {
+        if std::env::args_os().any(|a| {
+            a == "--check"
+                || a == "--check-online"
+                || a == "--check-artists"
+                || a == "--check-collection"
+                || a == "--check-ui"
+        }) {
             let _ = std::fs::write("error.log", format!("{e:?}"));
         } else {
             unsafe {
