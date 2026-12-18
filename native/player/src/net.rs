@@ -26,7 +26,7 @@ fn get(host: &str, path: &str) -> Option<Value> {
 pub fn download(host: &str, path: &str) -> Option<Vec<u8>> {
     unsafe {
         let session = Internet::checked(WinHttpOpen(
-            w!("Vpadlu/1.0 (github.com/dimakasenko/Vpadlu)"),
+            w!("Vpadlu/1.1 (github.com/dimakasenko/Vpadlu)"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),

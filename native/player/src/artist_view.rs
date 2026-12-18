@@ -39,32 +39,18 @@ impl Player {
         active: bool,
     ) {
         let accent = self.color("Accent");
-        c.rect(
-            r,
-            if active {
-                accent
-            } else if self.hover == id {
-                self.color("Selected")
-            } else {
-                self.color("Panel")
-            },
-        );
+        if active {
+            c.glow(r, self.active_light());
+        }
+        c.rect(r, if active { accent } else { self.color("Panel") });
         if !active {
-            c.rim(
-                inset(r, 0.5),
-                if self.hover == id {
-                    accent
-                } else {
-                    self.color("Line")
-                },
-                1.,
-            )
+            c.rim(inset(r, 0.5), self.color("Line"), 1.);
         }
         c.text(
             inset(r, 2.),
             label,
             "Segoe UI",
-            if r.2 < 117. { 11. } else { 12. },
+            if r.2 < 117. { 12. } else { 14. },
             700,
             if active {
                 self.color("PlayInk")
@@ -128,7 +114,7 @@ impl Player {
         self.portrait(c, a, Rect(r.0 + 14., r.1 + 11., side, side));
         let x = r.0 + side + 32.;
         let right = r.right() - 14.;
-        let stats_width = if small { 234. } else { 321. };
+        let stats_width = (r.2 * 0.34).round().clamp(267., 400.);
         let title_width = right - x - stats_width - 16.;
         let y = r.1 + if tight { 8. } else { 13. };
         for i in 0..5 {
@@ -137,7 +123,7 @@ impl Player {
         }
         c.text(
             Rect(x + 52., y, title_width - 52., 16.),
-            "アーティスト   /   ARTIST PROFILE",
+            "演奏者   /   ARTIST PROFILE",
             "Segoe UI",
             11.,
             700,
@@ -170,56 +156,65 @@ impl Player {
             },
         );
         h.push((name, "ArtistCloud".into()));
-        let mut stats = vec![];
-        for (n, title) in [
-            (&a.followers, "ПОДПИСЧИКИ"),
-            (&a.following, "ПОДПИСКИ"),
-            (&a.tracks, "ТРЕКИ"),
-        ] {
-            if !n.is_empty() {
-                stats.push((n, title))
-            }
+        let top = panel.1 + if tight { 9. } else { 11. };
+        let left = right - stats_width;
+        let width = ((stats_width - 12.) / 3.).floor();
+        let height = if tight { 48. } else { 68. };
+        let by = top + height + if tight { 7. } else { 9. };
+        for (i, (value, label)) in [
+            (&a.followers, "支持者数"),
+            (&a.following, "登録先"),
+            (&a.tracks, "楽曲数"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = left + (width + 6.) * i as f32;
+            let w = if i == 2 { right - x } else { width };
+            let cell = Rect(x, top, w, height);
+            c.rect(cell, self.color("Ground"));
+            c.rim(inset(cell, 0.5), self.color("SoftLine"), 1.);
+            c.rect(Rect(x, top, w * 0.25, 2.), accent);
+            let value = if value.is_empty() {
+                "—"
+            } else {
+                value.as_str()
+            };
+            let size = (if tight { 19_f32 } else { 25_f32 })
+                .min((w - 10.) / (value.chars().count() as f32 * 0.58));
+            let label_h = if tight { 19. } else { 25. };
+            c.text(
+                Rect(x + 2., top + 3., w - 4., label_h),
+                label,
+                "Segoe UI",
+                11.,
+                600,
+                quiet,
+                2,
+            );
+            c.text(
+                Rect(x + 2., top + label_h, w - 4., height - label_h - 2.),
+                value,
+                "Consolas",
+                size,
+                700,
+                positive,
+                2,
+            );
         }
-        if !stats.is_empty() {
-            let width = stats_width / stats.len() as f32;
-            for (i, (n, t)) in stats.into_iter().enumerate() {
-                let left = right - stats_width + i as f32 * width;
-                c.rect(Rect(left, y + 4., 1., 44.), line);
-                c.text(
-                    Rect(left + 1., y, width - 2., 28.),
-                    n,
-                    "Segoe UI",
-                    if small { 14. } else { 18. },
-                    700,
-                    positive,
-                    2,
-                );
-                c.text(
-                    Rect(left + 1., y + 27., width - 2., 16.),
-                    t,
-                    "Segoe UI",
-                    if small { 9. } else { 10. },
-                    600,
-                    quiet,
-                    2,
-                );
-            }
-        }
-        let by = panel.bottom() - if tight { 37. } else { 43. };
-        let available = stats_width - 6.;
-        let back = available * 0.42;
+        let bh = panel.bottom() - by - (top - panel.1);
         self.artist_button(
             c,
             h,
-            Rect(right - stats_width, by, back, 28.),
+            Rect(left, by, width, bh),
             "ArtistBack",
-            "‹  НАЗАД",
+            "‹  戻る",
             false,
         );
         self.artist_button(
             c,
             h,
-            Rect(right - available + back, by, available - back, 28.),
+            Rect(left + width + 6., by, stats_width - width - 6., bh),
             "ArtistCloud",
             "SOUNDCLOUD  ↗",
             false,
@@ -243,7 +238,7 @@ impl Player {
                 h,
                 Rect(r.0, y, 108., 34.),
                 "ArtistBack",
-                "‹  К СПИСКУ",
+                "‹  一覧へ",
                 false,
             );
             c.text(
@@ -257,15 +252,9 @@ impl Player {
             );
         } else {
             let w = (width - 16.) / 5.;
-            for (i, label) in [
-                "ПОПУЛЯРНЫЕ",
-                "ВСЕ ТРЕКИ",
-                "АЛЬБОМЫ",
-                "ПЛЕЙЛИСТЫ",
-                "ОБ АРТИСТЕ",
-            ]
-            .into_iter()
-            .enumerate()
+            for (i, label) in ["人気曲", "全楽曲", "音盤", "曲目集", "演奏者情報"]
+                .into_iter()
+                .enumerate()
             {
                 self.artist_button(
                     c,
@@ -283,7 +272,7 @@ impl Player {
                 h,
                 Rect(r.right() - button, y, button, 34.),
                 "PlayAll",
-                "▶   ИГРАТЬ",
+                "▶   再生",
                 true,
             );
         }
@@ -293,9 +282,9 @@ impl Player {
             c.text(
                 Rect(list.0, list.1 + 12., list.2, 34.),
                 if self.loading {
-                    "読込中    /    ЗАГРУЗКА"
+                    "読込中…"
                 } else {
-                    "В ЭТОМ РАЗДЕЛЕ НЕТ ЗАПИСЕЙ"
+                    "該当項目なし"
                 },
                 "Segoe UI",
                 13.,
@@ -309,7 +298,7 @@ impl Player {
                     h,
                     Rect(list.0 + list.2 / 2. - 65., list.1 + 54., 130., 31.),
                     "ArtistRetry",
-                    "ОБНОВИТЬ",
+                    "更新",
                     false,
                 );
             }
@@ -342,14 +331,14 @@ impl Player {
         let lines = self.info_lines(r);
         c.label(
             Rect(r.0 + 8., r.1, width - 16., 28.),
-            "紹介   /   ОБ АРТИСТЕ",
+            "演奏者紹介",
             12.,
             accent,
         );
         if lines.is_empty() {
             c.label(
                 Rect(r.0 + 8., r.1 + 33., width - 16., 27.),
-                "Описание не указано",
+                "紹介文なし",
                 13.,
                 quiet,
             )
@@ -371,7 +360,7 @@ impl Player {
             c.rect(Rect(x - 6., r.1 + 4., 1., r.3), self.color("Line"));
             c.label(
                 Rect(x + 8., r.1, r.2 - width - 16., 28.),
-                "リンク   /   ССЫЛКИ",
+                "関連先",
                 12.,
                 accent,
             );
@@ -412,20 +401,13 @@ impl Player {
         let quiet = self.color("Quiet");
         let x = r.0 + if r.2 < 880. { 164. } else { 203. };
         let y = r.1 - 53.;
-        self.artist_button(
-            c,
-            h,
-            Rect(x, y, 112., 31.),
-            "ShowTracks",
-            "楽曲  /  ТРЕКИ",
-            !s.all,
-        );
+        self.artist_button(c, h, Rect(x, y, 112., 31.), "ShowTracks", "楽曲", !s.all);
         self.artist_button(
             c,
             h,
             Rect(x + 116., y, 140., 31.),
             "ShowPeople",
-            "歌手  /  АРТИСТЫ",
+            "演奏者",
             s.all,
         );
         if s.all || self.rows.is_empty() {
@@ -504,7 +486,7 @@ impl Player {
         if s.list.is_empty() {
             c.label(
                 Rect(r.0 + 12., r.1, r.2 - 24., 58.),
-                "アーティスト   /   ПОИСК АРТИСТОВ…",
+                "演奏者を検索中…",
                 13.,
                 quiet,
             )

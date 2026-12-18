@@ -91,7 +91,11 @@ impl Covers {
     pub fn count(&self) -> usize {
         self.items.iter().filter(|v| v.1.is_some()).count()
     }
-    pub fn poll(&mut self, rt: &ID2D1RenderTarget) {
+    pub fn poll(&mut self, rt: &ID2D1RenderTarget) -> bool {
+        let previous = self.pending.len();
+        if previous == 0 {
+            return false;
+        }
         self.pending.retain(|(key, job)| {
             let pixels = match job.try_recv() {
                 Ok(v) => v,
@@ -121,6 +125,7 @@ impl Covers {
             false
         });
         self.trim(64);
+        self.pending.len() != previous
     }
     pub fn show(&mut self, rt: &ID2D1RenderTarget, key: &str, r: Rect) -> bool {
         if key.is_empty() {

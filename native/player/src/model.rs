@@ -288,12 +288,15 @@ pub struct Player {
     pub focus: String,
     pub notice: String,
     pub expires: i64,
+    pub wave_time: i64,
+    last_tick: i64,
     pub elapsed: f64,
     pub length: f64,
     pub repeat: bool,
     pub loops: [bool; 2],
     pub selected: bool,
     pub filtered: Vec<usize>,
+    filter_keys: Vec<String>,
     pub detail: Option<Song>,
     pub exhausted: bool,
     pub pages: usize,
@@ -379,12 +382,15 @@ impl Player {
             focus: String::new(),
             notice: String::new(),
             expires: 0,
+            wave_time: 0,
+            last_tick: 0,
             elapsed: 0.,
             length: 0.,
             repeat: true,
             loops: [false, true],
             selected: false,
             filtered: vec![],
+            filter_keys: vec![],
             detail: None,
             exhausted: false,
             pages: 0,
@@ -453,7 +459,7 @@ impl Player {
     }
     pub fn save(&mut self) {
         if let Err(e) = self.settings.save() {
-            self.say(format!("Настройки не сохранены. {e}"))
+            self.say(format!("設定を保存できません（{:?}）", e.kind()))
         }
     }
     pub fn page(&self) -> &str {
@@ -566,7 +572,7 @@ impl Player {
             self.start_song(i);
             self.save();
         } else {
-            self.say("Выберите MP3 или WAV")
+            self.say("MP3 または WAV を選択してください")
         }
     }
     fn params(&self) -> Params {
@@ -641,7 +647,7 @@ impl Player {
                 true,
             ) {
                 self.play = false;
-                self.say(e.to_string())
+                self.say(format!("SoundCloud の起動に失敗しました（{:?}）", e.code()))
             }
         }
     }
@@ -815,6 +821,7 @@ impl Player {
         self.popup("");
         self.filter.clear();
         self.filtered.clear();
+        self.filter_keys = Vec::new();
         self.detail = None;
         self.route.clear();
         self.exhausted = false;
@@ -908,10 +915,11 @@ impl Player {
             self.save();
             self.tab(&self.tab.clone())
         } else {
-            self.say("Введите имя профиля SoundCloud")
+            self.say("SoundCloud の利用者名を入力してください")
         }
     }
     pub fn forget(&mut self) {
+        self.filter_keys = Vec::new();
         self.artists = Default::default();
         self.queue_route.clear();
         self.remember(false, false);
@@ -932,7 +940,7 @@ impl Player {
             .forget(self.hwnd, &self.settings.root.join("Cloud/Site"))
             .is_err()
         {
-            self.say("Не удалось очистить сеанс SoundCloud")
+            self.say("SoundCloud の認証情報を削除できません")
         }
     }
     pub fn sign_in(&mut self) {
@@ -1150,7 +1158,7 @@ impl Player {
             for value in self.like.tick() {
                 match net::text(&value) {
                     "login" => {
-                        self.say("Войдите в SoundCloud через библиотеку");
+                        self.say("音楽庫から SoundCloud にログインしてください");
                         self.like_task = None;
                     }
                     "sent" => self.like_task = Some((link.clone(), want, true)),
@@ -1179,7 +1187,7 @@ impl Player {
             } else if now - self.like_at > 14000 {
                 self.like.close();
                 self.like_task = None;
-                self.say("SoundCloud не подтвердил изменение лайка")
+                self.say("SoundCloud で愛聴曲の変更を確認できません")
             } else if now - self.like_at > 450 && now - self.last_like_poll >= 320 {
                 self.last_like_poll = now;
                 let target = if sent { Value::Null } else { json!(want) };
@@ -1193,6 +1201,15 @@ impl Player {
     }
     pub fn tick(&mut self, visible: bool) {
         let now = self.now();
+        if visible
+            && self.tab == "Home"
+            && (self.play || self.index.is_none())
+            && self.expanded.unwrap_or(0) == 0
+            && !matches!(self.popup.as_str(), "Eq" | "Lyrics")
+        {
+            self.wave_time += (now - self.last_tick).clamp(0, 100);
+        }
+        self.last_tick = now;
         if now > self.expires {
             self.notice.clear()
         }
@@ -1234,10 +1251,11 @@ impl Player {
                 Event::DeviceLost => {
                     self.play = false;
                     self.audio = None;
-                    self.say("Нет устройства воспроизведения")
+                    self.say("再生機器がありません")
                 }
                 Event::Failed(s) => {
-                    self.say(s);
+                    eprintln!("{s}");
+                    self.say("音声ファイルを再生できません");
                     self.play = false;
                     self.audio = None;
                 }
@@ -1295,7 +1313,7 @@ impl Player {
                 "noEq" if n == self.revision as f64 => {
                     self.fx_active = false;
                     if self.settings.eq.enabled && self.settings.eq.preset != "FLAT" {
-                        self.say("Эффекты недоступны для этого трека")
+                        self.say("この楽曲では音響効果を使用できません")
                     }
                 }
                 "blocked" if self.station.active => {
@@ -1306,11 +1324,11 @@ impl Player {
                     break;
                 }
                 "WebView2 error" => {
-                    self.say("Не удалось запустить плеер SoundCloud");
+                    self.say("SoundCloud の再生機能を起動できません");
                     self.play = false;
                 }
                 "blocked" => {
-                    self.say("SoundCloud не разрешил воспроизведение трека");
+                    self.say("SoundCloud で再生が制限されています");
                     self.play = false
                 }
                 "trackInfo" => {
@@ -1341,7 +1359,7 @@ impl Player {
         if self.play && !self.local() && !self.ready && now - self.progress_at > 30000 {
             self.widget.close();
             self.play = false;
-            self.say("SoundCloud не запустил трек. Нажмите ещё раз для повтора.");
+            self.say("再生できません。もう一度押してください");
         }
         let meter =
             visible && self.play && (self.tab == "Home" || self.popup == "Eq" || self.offline);

@@ -124,7 +124,7 @@ impl Player {
             .cloned()
             .collect();
         if self.station.roots.is_empty() && read(&self.history_path()).is_empty() {
-            self.say("Для волны нужны треки в избранном или истории");
+            self.say("自動選曲には愛聴曲か再生履歴が必要です");
             return;
         }
         self.station.active = true;
@@ -199,9 +199,9 @@ impl Player {
                 self.station.active = false;
                 self.play = false;
                 self.loading = false;
-                self.say("Не удалось получить новые рекомендации SoundCloud");
+                self.say("SoundCloud の推薦曲を取得できません");
             } else {
-                self.say("Станция недоступна. Воспроизвожу избранное.")
+                self.say("自動選曲を利用できないため、愛聴曲を再生します")
             }
         } else {
             self.station.rounds = 3

@@ -195,6 +195,36 @@ pub fn run() -> Result<()> {
         true,
     );
     p.settings.volume = 0.;
+    if std::env::args_os().any(|a| a == "--bench-filter") {
+        p.rows = (0..10_000)
+            .map(|i| Song {
+                name: format!("Трек {i} — テスト ＡＢＣ"),
+                artist: format!("Ёлка {}", i % 50),
+                ..Default::default()
+            })
+            .collect();
+        let mut times = vec![];
+        for _ in 0..11 {
+            let start = std::time::Instant::now();
+            for query in [
+                "е",
+                "ел",
+                "елк",
+                "елка",
+                "елка a",
+                "елка ab",
+                "елка abc",
+                "елка abc 9999",
+            ] {
+                p.filter = query.into();
+                p.filter_input();
+            }
+            assert_eq!(p.filtered, [9999]);
+            times.push(start.elapsed().as_micros());
+        }
+        std::fs::write("filter.log", format!("{times:?}"))?;
+        return Ok(());
+    }
     let c = Canvas::new(hwnd, 1190, 838)?;
     snapshot(&mut p, &c, "home")?;
     p.action("EqButton");
@@ -229,6 +259,144 @@ pub fn run() -> Result<()> {
     assert_eq!(p.tab, "Home");
     p.tab("Queue");
     snapshot(&mut p, &c, "queue")?;
+    p.settings.mono = 0xfff00012;
+    p.settings.glow[2] = 66;
+    p.settings.grain[2] = 54;
+    p.action("MonoTheme");
+    let original_eq = std::mem::take(&mut p.settings.eq);
+    p.settings.eq.enabled = true;
+    p.settings.eq.preset = "SURROUND".into();
+    p.settings.eq.space = 100;
+    p.popup = "Eq".into();
+    p.play = false;
+    snapshot(&mut p, &c, "red-eq")?;
+    assert!(p.hits.iter().any(|(_, id)| id == "SpaceSlider"));
+    let graph = p.design.bounds(p.layer(), "EqGraph");
+    let pixels = c.pixels(p.width, p.height)?;
+    let red = |x: usize, y: usize| pixels[(y * p.width as usize + x) * 4 + 2];
+    let x = graph.0 as usize + 12;
+    let y = (graph.1 + graph.3 / 2.) as usize;
+    assert!(red(x, y) > 150);
+    assert!(red(x, y + 12) > red(x, y + 105) + 20);
+    p.popup.clear();
+    p.play = true;
+    p.settings.eq = original_eq;
+    p.queue[0].is_liked = true;
+    p.elapsed = 61.;
+    p.length = 64.;
+    p.hover = "DockTrack".into();
+    snapshot(&mut p, &c, "red-queue")?;
+    p.elapsed = 4231.;
+    p.length = 9749.;
+    snapshot(&mut p, &c, "red-long")?;
+    let seek = p.hits.iter().find(|(_, id)| id == "SeekBar").unwrap().0;
+    let original = p.design.bounds(p.page(), "SeekBar");
+    assert!(seek.0 >= original.0 + 24. && seek.right() <= original.right() - 24.);
+    assert_eq!(p.hit(seek.0 + 8., seek.1 + 10.), "SeekBar");
+    p.tab("Home");
+    p.hover = "BigClock".into();
+    p.elapsed = 13.;
+    p.length = 77.;
+    p.settings.volume = 0.;
+    for i in 1..110 {
+        let levels =
+            std::array::from_fn(|j| -45. + (i as f32 * 0.17 + j as f32 * 0.41).sin() * 14.);
+        p.meter.accept(i * 100, &levels);
+        p.meter.advance(i * 100, true);
+    }
+    let original_eq = std::mem::take(&mut p.settings.eq);
+    p.settings.eq.preset = "ROCK".into();
+    p.popup = "Eq".into();
+    snapshot(&mut p, &c, "red-eq-active")?;
+    assert!(!p.hits.iter().any(|(_, id)| id == "SpaceSlider"));
+    p.popup.clear();
+    p.settings.eq = original_eq;
+    let mut next = p.queue[0].clone();
+    next.name = "Next track".into();
+    p.queue.push(next);
+    snapshot(&mut p, &c, "red-home")?;
+    let button = p.hits.iter().find(|(_, id)| id == "NextList").unwrap().0;
+    let queue_button = p.design.bounds(p.page(), "OpenQueue");
+    assert_eq!(button.1, queue_button.1);
+    assert_eq!(button.3, queue_button.3);
+    assert!(button.right() < queue_button.0);
+    assert_eq!(p.hit(button.0 + 1., button.1 + 10.), "NextList");
+    assert_eq!(p.hit(button.right() - 1., button.1 + 10.), "NextList");
+    p.shows_next = true;
+    snapshot(&mut p, &c, "red-upcoming")?;
+    p.shows_next = false;
+    // Render synthetic volume labels only, without sending any gain to audio.
+    let percent = p.design.bounds(p.page(), "Percent");
+    for volume in [110, 300] {
+        p.settings.volume = volume as f64;
+        snapshot(&mut p, &c, &format!("red-volume-{volume}"))?;
+        let pixels = c.pixels(p.width, p.height)?;
+        // The percent sign must extend beyond the original two-character box.
+        assert!((percent.1 as usize..percent.bottom() as usize).any(|y| {
+            (percent.0 as usize + 26..percent.0 as usize + 36).any(|x| {
+                let offset = (y * p.width as usize + x) * 4;
+                pixels[offset + 2] > 150 && pixels[offset + 1] < 110
+            })
+        }));
+    }
+    p.settings.volume = 0.;
+    // The clock is a click target, but hovering must not paint a backdrop.
+    let clock = p.design.bounds(p.page(), "BigClock");
+    p.settings.grain[2] = 0;
+    p.render(&c)?;
+    let before = c.pixels(p.width, p.height)?;
+    let at = |x: usize, y: usize| (y * p.width as usize + x) * 4;
+    let (left, top) = (button.0 as usize, button.1 as usize);
+    let mid_y = top + button.3 as usize / 2;
+    assert_eq!(before[at(left, mid_y) + 1], before[at(left + 4, mid_y) + 1]);
+    let ink_columns: Vec<_> = (left..button.right() as usize)
+        .filter(|&x| (top..button.bottom() as usize).any(|y| before[at(x, y) + 2] > 100))
+        .collect();
+    let center = (ink_columns.first().unwrap() + ink_columns.last().unwrap() + 1) as f32 / 2.;
+    assert!((center - button.0 - button.2 / 2.).abs() <= 1.);
+    let caption = p.design.screens[p.page()]
+        .iter()
+        .find(|op| op.id == "HistoryPanel" && op.text.as_deref().is_some_and(|s| s.ends_with('秒')))
+        .unwrap()
+        .rect;
+    let has_ink = |range: std::ops::Range<usize>| {
+        range.into_iter().any(|x| {
+            (caption.1 as usize..caption.bottom() as usize)
+                .any(|y| before[(y * p.width as usize + caption.0 as usize + x) * 4 + 1] > 70)
+        })
+    };
+    assert!(has_ink(64..69) && has_ink(91..105) && has_ink(112..124));
+    assert!(!has_ink(46..60) && !has_ink(73..87));
+    p.hover.clear();
+    p.render(&c)?;
+    let after = c.pixels(p.width, p.height)?;
+    for y in clock.1 as usize..clock.bottom() as usize {
+        let start = (y * p.width as usize + clock.0 as usize) * 4;
+        let end = start + clock.2 as usize * 4;
+        assert!(before[start..end] == after[start..end]);
+    }
+    let play = p.design.bounds(p.page(), "PlayButton");
+    let sample =
+        (((play.1 as usize - 6) * p.width as usize + (play.0 + play.2 / 2.) as usize) * 4) + 2;
+    p.queue.truncate(1);
+    p.settings.glow[2] = 0;
+    p.render(&c)?;
+    assert!(after[sample] > c.pixels(p.width, p.height)?[sample] + 25);
+    p.settings.glow[2] = 66;
+    p.settings.grain[2] = 54;
+    for (mode, screen) in ["red-wave", "red-levels", "red-history"]
+        .into_iter()
+        .enumerate()
+    {
+        p.expanded = Some(mode);
+        snapshot(&mut p, &c, screen)?;
+    }
+    p.expanded = None;
+    p.queue[0].is_liked = false;
+    p.elapsed = 76.;
+    p.length = 253.;
+    p.settings.volume = 35.;
+    p.tab("Queue");
     p.tab("Search");
     p.query = "тест".into();
     p.rows = p.queue.clone();
@@ -254,6 +422,8 @@ pub fn run() -> Result<()> {
     snapshot(&mut p, &c, "search")?;
     p.action("Person0");
     p.rows = p.queue.clone();
+    snapshot(&mut p, &c, "red-profile")?;
+    p.action("EvaTheme");
     snapshot(&mut p, &c, "profile")?;
     p.action("Section4");
     snapshot(&mut p, &c, "artist-info")?;
@@ -268,9 +438,46 @@ pub fn run() -> Result<()> {
     // Match the WPF search rules for Unicode, word order and separate loop policies.
     p.tab = "Likes".into();
     p.rows = p.queue.clone();
+    p.action("MonoTheme");
+    p.rows = (0..10)
+        .map(|i| {
+            let mut song = p.queue[0].clone();
+            if i > 0 {
+                song.link = format!("https://soundcloud.com/test/signal-{i}");
+            }
+            song
+        })
+        .collect();
+    p.hover = "DockTrack".into();
+    snapshot(&mut p, &c, "red-likes")?;
+    let header = p.design.bounds(p.page(), "LibraryArea");
+    assert!(p.row_area().1 >= header.1 + 30.);
+    assert_ne!(p.hit(header.0 + 34., header.1 + 20.), "Row0");
+    // A hover must not tint any part of the track panel.
+    p.settings.grain[2] = 0;
+    p.render(&c)?;
+    let before = c.pixels(p.width, p.height)?;
+    p.hover.clear();
+    p.render(&c)?;
+    let after = c.pixels(p.width, p.height)?;
+    let dock = p.design.bounds(p.page(), "DockTrack");
+    assert!(dock.2 > 0.);
+    for y in dock.1 as usize..dock.bottom() as usize {
+        let start = (y * p.width as usize + dock.0 as usize) * 4;
+        let end = start + dock.2 as usize * 4;
+        assert!(before[start..end] == after[start..end]);
+    }
+    p.action("EvaTheme");
+    p.rows.truncate(1);
     p.rows[0].artist = "Ёлка ＡＢＣ".into();
     p.action("LikesQuery");
     p.type_text("abc елка");
+    assert_eq!(p.display_len(), 1);
+    p.rows[0].artist = "Other".into();
+    p.refilter();
+    assert_eq!(p.display_len(), 0);
+    p.rows[0].artist = "Ёлка ＡＢＣ".into();
+    p.refilter();
     assert_eq!(p.display_len(), 1);
     p.key(65, true, false);
     p.type_text("другой");
@@ -282,6 +489,14 @@ pub fn run() -> Result<()> {
     p.tab("Home");
     for i in 0..15 {
         p.design = Design::load(i);
+        assert!(p.design.bounds("Home", "BigClock").2 > 0.);
+        for (page, ops) in &p.design.screens {
+            assert!(
+                !ops.iter()
+                    .any(|op| matches!(op.id.as_str(), "MonitorSpace" | "Digital")),
+                "unexpected header clock on {page}"
+            );
+        }
         p.settings.theme = i / 5;
         p.width = p.design.w as u32;
         p.height = p.design.h as u32;

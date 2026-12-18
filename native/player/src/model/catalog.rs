@@ -57,19 +57,40 @@ pub(super) fn merge(items: &mut Vec<Song>, rows: Vec<Song>) {
 
 impl Player {
     pub fn refilter(&mut self) {
+        // A refresh, unlike, or navigation can replace rows without changing
+        // their count. Invalidate the index even when no filter is active.
+        self.filter_keys.clear();
+        self.filter_input();
+    }
+    pub fn filter_input(&mut self) {
         self.filtered.clear();
-        let needle = fold(&self.filter);
-        if needle.trim().is_empty() {
+        if self.filter.trim().is_empty() {
             return;
         }
-        self.filtered
-            .extend(self.rows.iter().enumerate().filter_map(|(i, t)| {
-                let haystack = fold(&format!("{} {}", t.artist, t.name));
-                needle
-                    .split_whitespace()
-                    .all(|word| haystack.contains(word))
-                    .then_some(i)
-            }));
+        let needle = fold(&self.filter);
+        if self.filter_keys.len() != self.rows.len() {
+            self.filter_keys = self
+                .rows
+                .iter()
+                .map(|t| fold(&format!("{} {}", t.artist, t.name)))
+                .collect();
+        }
+        let words: Vec<_> = needle.split_whitespace().collect();
+        if words.is_empty() {
+            return;
+        }
+        self.filtered.extend(
+            self.filter_keys
+                .iter()
+                .enumerate()
+                .filter_map(|(i, haystack)| {
+                    words
+                        .iter()
+                        .copied()
+                        .all(|word| haystack.contains(word))
+                        .then_some(i)
+                }),
+        );
     }
     pub fn display_len(&self) -> usize {
         if self.filter.trim().is_empty() {
@@ -161,7 +182,7 @@ impl Player {
     pub(super) fn navigate(&mut self) {
         self.loading = true;
         self.stable_scans = 0;
-        self.next_scan = self.now() + 250;
+        self.next_scan = self.now() + 120;
         self.scans = 0;
         if let Err(e) = self.library.open(
             self.hwnd,
@@ -170,7 +191,7 @@ impl Player {
             false,
         ) {
             self.loading = false;
-            self.say(e.to_string())
+            self.say(format!("SoundCloud の起動に失敗しました（{:?}）", e.code()))
         }
     }
     pub fn more(&mut self) {
@@ -210,9 +231,9 @@ impl Player {
         }
         if self.rows.is_empty() {
             self.say(if self.tab == "Search" {
-                "По этому запросу треков не найдено"
+                "該当する楽曲はありません"
             } else {
-                "SoundCloud не вернул треки. Проверьте подключение или профиль."
+                "楽曲を取得できません。接続と利用者名を確認してください"
             });
             return;
         }
@@ -241,16 +262,16 @@ impl Player {
             if msg == "cleared" || msg == "clear failed" {
                 self.library.close();
                 self.say(if msg == "cleared" {
-                    "Профиль отключён"
+                    "認証情報を削除しました"
                 } else {
-                    "Не удалось очистить сеанс SoundCloud"
+                    "SoundCloud の認証情報を削除できません"
                 });
                 return;
             }
             if msg == "WebView2 error" {
                 self.loading = false;
                 self.login = false;
-                self.say("Не удалось открыть SoundCloud");
+                self.say("SoundCloud を開けません");
                 return;
             }
             let msg = self.artist_results(msg);
@@ -314,7 +335,21 @@ impl Player {
         if now >= self.next_scan
             && (self.login || self.loading && !(self.tab == "Wave" && self.station.active))
         {
-            self.next_scan = now + 350;
+            // Probe a warm search/list sooner. Preserve the slower settling
+            // interval for lazy album tracks, pagination and artist metadata.
+            let first_page = !self.login
+                && self.pages == 0
+                && self.detail.is_none()
+                && matches!(
+                    self.tab.as_str(),
+                    "Search" | "Likes" | "Daily" | "Weekly" | "Sets"
+                );
+            self.next_scan = now
+                + if first_page && self.scans < 4 && self.rows.is_empty() {
+                    160
+                } else {
+                    350
+                };
             if self.login {
                 self.library.eval("location.origin==='https://soundcloud.com' ? document.querySelector('a.header__userNavUsername,a.userNav__username,.header__userNav a[href^=\"/\"]')?.pathname?.slice(1) : null")
             } else if self.scans > 54 {

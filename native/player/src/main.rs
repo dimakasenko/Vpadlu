@@ -129,7 +129,7 @@ fn context_menu(p: &mut Player) {
         if let Ok(menu) = CreatePopupMenu() {
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let _ = AppendMenuW(menu, MF_STRING, 1, w!("Убрать из списка файлов"));
+            let _ = AppendMenuW(menu, MF_STRING, 1, w!("一覧から削除"));
             let action = TrackPopupMenu(
                 menu,
                 TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -375,7 +375,7 @@ fn run() -> Result<()> {
                 )
                 .is_err()
                 {
-                    p.say("Сочетание Alt занято другим приложением")
+                    p.say("Alt の組み合わせは他のアプリで使用中です")
                 }
             }
         }
@@ -438,7 +438,7 @@ fn run() -> Result<()> {
                     }
                     WM_SIZE => {
                         let (a, b) = coords(l);
-                        if a > 0 && b > 0 {
+                        if key != SIZE_MINIMIZED as usize && a > 0 && b > 0 {
                             p.resize(a as u32, b as u32, GetDpiForWindow(hwnd) as f32 / 96.);
                             canvas.resize(p.width, p.height)?;
                         }
@@ -516,7 +516,13 @@ fn run() -> Result<()> {
             if !visible {
                 canvas.covers.borrow_mut().trim(16);
             }
-            let next = if visible { 33 } else { 180 };
+            let next = if !visible {
+                180
+            } else if p.tab == "Home" && p.play && p.popup.is_empty() {
+                15
+            } else {
+                33
+            };
             if next != interval {
                 SetTimer(Some(hwnd), 1, next, None);
                 interval = next
@@ -539,6 +545,9 @@ fn run() -> Result<()> {
                         || p.loading
                         || !p.popup.is_empty()
                         || p.settings.grain[p.settings.theme] > 0
+                        // On idle pages, show completed artwork and start the
+                        // next batch without waiting for the 500 ms refresh.
+                        || canvas.covers.borrow_mut().poll(&canvas.rt)
                         || p.now() - last_frame >= 500)
                 {
                     redraw = true
@@ -730,7 +739,7 @@ fn main() {
                 MessageBoxW(
                     None,
                     &HSTRING::from(e.to_string()),
-                    w!("Впадлу"),
+                    w!("面倒"),
                     MB_ICONERROR,
                 );
             }

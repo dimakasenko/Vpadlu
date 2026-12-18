@@ -1,4 +1,6 @@
 //! Direct2D owns device objects. Layout and typography survive target loss.
+mod fx;
+pub use fx::Glow;
 use serde::Deserialize;
 use std::{
     cell::{OnceCell, RefCell},
@@ -242,6 +244,8 @@ pub struct Canvas {
     bitmap: Option<IWICBitmap>,
     brush: ID2D1SolidColorBrush,
     grain: ID2D1Bitmap,
+    effects: RefCell<fx::Effects>,
+    round_join: ID2D1StrokeStyle,
     pub covers: RefCell<crate::covers::Covers>,
 }
 impl Canvas {
@@ -333,7 +337,16 @@ impl Canvas {
                     dpiY: 96.,
                 },
             )?;
+            let round_join = factory.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 10.,
+                    ..Default::default()
+                },
+                None,
+            )?;
             Ok(Self {
+                round_join,
                 factory,
                 dw,
                 fonts,
@@ -341,6 +354,7 @@ impl Canvas {
                 bitmap,
                 brush,
                 grain,
+                effects: Default::default(),
                 covers: Default::default(),
                 formats: RefCell::new(HashMap::new()),
             })
@@ -491,7 +505,12 @@ impl Canvas {
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             if sink.Close().is_ok() {
                 if width > 0. {
-                    self.rt.DrawGeometry(&geo, self.ink(c), width, None);
+                    self.rt.DrawGeometry(
+                        &geo,
+                        self.ink(c),
+                        width,
+                        (width == 5.).then_some(&self.round_join),
+                    );
                 } else {
                     self.rt.FillGeometry(&geo, self.ink(c), None);
                 }
@@ -527,6 +546,20 @@ impl Canvas {
     }
     #[allow(clippy::too_many_arguments)]
     pub fn text(&self, r: Rect, t: &str, font: &str, size: f32, weight: i32, c: u32, align: u8) {
+        self.lit_text(r, t, font, size, weight, c, align, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn lit_text(
+        &self,
+        r: Rect,
+        t: &str,
+        font: &str,
+        size: f32,
+        weight: i32,
+        c: u32,
+        align: u8,
+        glow: Option<Glow>,
+    ) {
         if t.is_empty() || size <= 0. || r.2 <= 0. || r.3 <= 0. {
             return;
         }
@@ -583,6 +616,9 @@ impl Canvas {
                     _ => DWRITE_TEXT_ALIGNMENT_LEADING,
                 });
                 formats.insert(key.clone(), format);
+            }
+            if let Some(g) = glow {
+                self.type_glow(r, g, &key, &formats[&key], t);
             }
             self.rt.DrawText(
                 &t.encode_utf16().collect::<Vec<_>>(),

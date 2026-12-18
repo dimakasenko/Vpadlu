@@ -1,6 +1,6 @@
 use crate::{
     model::{PRESETS, Player, SPEEDS},
-    paint::{Canvas, Op, Rect, point},
+    paint::{Canvas, Glow, Op, Rect},
     scopes,
 };
 use vpadlu_core as core;
@@ -16,17 +16,32 @@ fn timestamp(t: f64) -> String {
 fn number(s: &str, prefix: &str) -> Option<usize> {
     s.strip_prefix(prefix)?.parse().ok()
 }
-pub fn slider(c: &Canvas, p: &Player, r: Rect, v: f32) {
-    let a = r.0 + 6.;
-    let b = r.1 + r.3 / 2.;
-    let width = r.2 - 12.;
+fn slider(c: &Canvas, p: &Player, r: Rect, v: f32, seek: bool) {
+    let x = r.0 + 8. + (r.2 - 16.) * v.clamp(0., 1.);
+    let y = r.1 + r.3 * 0.5;
     let ink = p.color("Accent");
-    c.rect(Rect(a, b - 2., width, 4.), p.color("Trough"));
-    c.rect(Rect(a, b - 2., width * v, 4.), ink);
-    let knob = Rect(a + width * v - 5., b - 8., 10., 16.);
-    p.glow(c, knob, ink, 6.);
-    c.rect(knob, 0xfffff8f2);
-    c.rim(knob, ink, 2.);
+    let track = Rect(r.0, (y - 2.5).round(), r.2, 5.);
+    c.rect(track, p.color("Trough"));
+    let fill = Rect(r.0, track.1, x - r.0, track.3);
+    let knob = Rect((x - 5.5).round(), (y - 9.).round(), 11., 18.);
+    let (a, b) = if seek {
+        ((13., 0.92), (12., 0.85))
+    } else {
+        ((11., 0.72), (10., 0.63))
+    };
+    // Match the composited 5 px WPF rail. Keep the opaque thumb separate.
+    let mut rail = p.light(ink, a.0, a.1);
+    rail.opacity *= 0.82;
+    c.glow(Rect(fill.0, fill.1, fill.2 - 8., fill.3), rail);
+    // The WPF rail is slightly darker than its thumb. Keep it opaque so the
+    // grey trough never desaturates the accent or changes with glow intensity.
+    let channel = |shift: u32| (((ink >> shift) & 255) * 96 + 50) / 100;
+    let core = 0xff000000 | (channel(16) << 16) | (channel(8) << 8) | channel(0);
+    c.rect(fill, core);
+    c.rect(Rect(x - 8., track.1, 8., track.3), ink);
+    c.glow(knob, p.light(ink, b.0, b.1));
+    c.rect(knob, ink);
+    c.rect(Rect(knob.0 + 2., knob.1 + 2., 7., 14.), p.color("Text"));
 }
 impl Player {
     pub fn color(&self, id: &str) -> u32 {
@@ -71,19 +86,31 @@ impl Player {
         }
         ink
     }
-    fn glow(&self, c: &Canvas, r: Rect, color: u32, radius: f32) {
-        let power = self.settings.glow[self.settings.theme] as f32 / 50.;
-        if power == 0. {
-            return;
-        }
-        for step in (1..=6).rev() {
-            let size = radius * step as f32 / 6. * (0.65 + 0.35 * power);
-            let alpha = ((7 - step) as f32 * 3.2 * power) as u32;
-            c.rect(
-                Rect(r.0 - size, r.1 - size, r.2 + 2. * size, r.3 + 2. * size),
-                (color & 0xffffff) | (alpha << 24),
-            );
-        }
+    fn light(&self, ink: u32, radius: f32, opacity: f32) -> Glow {
+        Glow::new(
+            ink,
+            radius,
+            opacity,
+            self.settings.glow[self.settings.theme] as f32 / 50.,
+        )
+    }
+    pub(crate) fn active_light(&self) -> Glow {
+        self.light(
+            self.color(if self.settings.theme == 1 {
+                "ButtonText"
+            } else {
+                "Accent"
+            }),
+            10.,
+            0.36,
+        )
+    }
+    // The exported track assumes two four-character timestamps. Reserve the
+    // extra digits on both sides for drawing, hit testing and seek previews.
+    fn seek_bounds(&self, r: Rect) -> Rect {
+        let extra = |seconds: f64| timestamp(seconds).len().saturating_sub(4) as f32 * 8.;
+        let left = extra(self.elapsed);
+        Rect(r.0 + left, r.1, r.2 - left - extra(self.length), r.3)
     }
     fn frac(&self) -> f32 {
         if self.length > 0. {
@@ -98,6 +125,8 @@ impl Player {
     fn dynamic(&self, id: &str, old: &str) -> String {
         let song = self.song();
         match id {
+            "LibraryArea" if old == "000" => format!("{:03}", self.display_len()),
+            "Sub" if self.connecting => "SoundCloud".into(),
             "DashboardTitle" | "LyricTitle" | "NowTitle" if song.is_some() => {
                 song.unwrap().name.clone()
             }
@@ -135,7 +164,7 @@ impl Player {
                     "BYPASS"
                 } else if self.settings.eq.preset == "FLAT" {
                     "FLAT"
-                } else if self.local() && self.ready || self.fx_active {
+                } else if self.local() && self.ready || self.play && self.fx_active {
                     "LIVE"
                 } else {
                     "STANDBY"
@@ -143,12 +172,6 @@ impl Player {
                 .into()
             }
             "OpenQueue" => "再生順 ›".into(),
-            "QueueConsole" if old == "楽曲選択" => {
-                self.song().map_or_else(String::new, |t| t.name.clone())
-            }
-            "QueueConsole" if old.contains("サウンドクラウド") => {
-                self.song().map_or_else(String::new, |t| t.artist.clone())
-            }
             "ClockLabel" if self.length > 0. && !self.wall => "経過時間".into(),
             "ScopeTitle" => {
                 ["同調波形", "出力強度", "周波数履歴"][self.expanded.unwrap_or(0)].into()
@@ -184,15 +207,119 @@ impl Player {
                 },
                 self.display_len()
             ),
+            "LyricHint" if song.is_none() => "楽曲選択".into(),
             "LyricHint" => self.lyrics.hint.clone(),
             _ => old.to_string(),
         }
+    }
+    fn queue_console(&self, c: &Canvas, b: Rect, artist: &str, title: &str) {
+        let w = if self.length.max(self.elapsed) >= 3600. {
+            252.
+        } else {
+            200.
+        };
+        let x = b.right() - 106. - w;
+        let y = b.1 + b.3 / 2.;
+        let left = b.0 + 84.;
+        let room = x - left - 18.;
+        let label = self.color("LabelInk");
+        let text = self.color("Text");
+        c.text(
+            Rect(left, b.1 + 8., 63., 18.),
+            if self.play {
+                "再生中  /"
+            } else {
+                "一時停止  /"
+            },
+            "Geist Mono",
+            11.,
+            700,
+            label,
+            0,
+        );
+        c.label(
+            Rect(left + 68., b.1 + 8., room - 68., 18.),
+            artist,
+            12.,
+            self.color("Quiet"),
+        );
+        c.text(
+            Rect(left, y - 7., room, 24.),
+            title,
+            "Segoe UI",
+            17.,
+            600,
+            text,
+            0,
+        );
+        c.rect(Rect(left, b.bottom() - 11., room, 3.), self.color("Trough"));
+        c.rect(
+            Rect(left, b.bottom() - 11., room * self.frac(), 3.),
+            self.color("Positive"),
+        );
+        let cell = (w - 22.) / 2.;
+        for u in [x, x + w - 1.] {
+            c.rect(Rect(u, b.1 + 8., 1., b.3 - 16.), self.color("SoftLine"));
+        }
+        for (u, t, seconds) in [
+            (x, "経過時間", self.elapsed),
+            (x + w - cell, "総時間", self.length),
+        ] {
+            c.text(
+                Rect(u, y - 26., cell, 17.),
+                t,
+                "Geist Mono",
+                11.,
+                700,
+                label,
+                2,
+            );
+            let value = timestamp(seconds);
+            let size = ((cell - 8.) / (value.len() as f32 * 0.62)).min(23.);
+            c.text(
+                Rect(u, y - 8., cell, 31.),
+                &value,
+                "Geist Mono",
+                size,
+                400,
+                text,
+                2,
+            );
+        }
+        c.text(
+            Rect(x + cell, y - 8., 22., 31.),
+            "/",
+            "Geist Mono",
+            17.,
+            600,
+            label,
+            2,
+        );
     }
     fn op(&self, c: &Canvas, o: &Op) {
         let id = o.id.as_str();
         let mut r = o.rect;
         let mut ink = self.tint(o.fill);
-        let edge = self.tint(o.stroke);
+        // The middle of the console is laid out together in queue_console.
+        // Leave the cover, outer frame and Home shortcut from the exported scene.
+        if id == "QueueConsole" && !o.bounds {
+            let b = self.design.bounds("QueuePlaying", "QueueConsole");
+            if r.0 >= b.0 + 80. && r.0 < b.right() - 100. {
+                return;
+            }
+        }
+        if id == "AccentLine" {
+            // Match the WPF DrawSpectrum accent without carrying a stale beat
+            // into the library when audio analysis has stopped.
+            let beat = if self.tab == "Home" && self.play {
+                self.meter.beat.clamp(0., 1.)
+            } else {
+                0.
+            };
+            let alpha = ((ink >> 24) as f32 * (0.65 + 0.35 * beat)).round() as u32;
+            ink = (ink & 0xffffff) | (alpha << 24);
+        }
+        let mut edge = self.tint(o.stroke);
         let accent = self.color("Accent");
         let quiet = self.color("Quiet");
         let text = self.color("Text");
@@ -203,27 +330,30 @@ impl Player {
                 "Meters" => scopes::draw(self, c, r, 1, true),
                 "Traces" => scopes::draw(self, c, r, 2, true),
                 "LargeScope" => scopes::draw(self, c, r, 0, true),
-                "BigClock" | "Digital" => scopes::clock(self, c, r),
+                "BigClock" => scopes::clock(self, c, r),
                 "Volume" => slider(
                     c,
                     self,
                     r,
                     (core::position(self.settings.volume) / 113.) as f32,
+                    false,
                 ),
-                "SeekBar" => slider(c, self, r, self.frac()),
+                "SeekBar" => slider(c, self, self.seek_bounds(r), self.frac(), true),
                 "GrainSlider" => slider(
                     c,
                     self,
                     r,
                     self.settings.grain[self.settings.theme] as f32 / 100.,
+                    false,
                 ),
                 "GlowSlider" => slider(
                     c,
                     self,
                     r,
                     self.settings.glow[self.settings.theme] as f32 / 100.,
+                    false,
                 ),
-                "SpaceSlider" => slider(c, self, r, self.settings.eq.space as f32 / 100.),
+                "SpaceSlider" => slider(c, self, r, self.settings.eq.space as f32 / 100., false),
                 "Profile" | "Query" | "LikesQuery" | "MonoHex" => {
                     let value = match id {
                         "Query" => &self.query,
@@ -239,16 +369,37 @@ impl Player {
                         c.rect(Rect(r.0, r.bottom() - 1., r.2, 1.), accent)
                     }
                 }
-                "RepeatButton" if self.repeat => c.rect(r, self.color("OnRepeat")),
-                "EqGraph" => {
-                    let mut line = vec![];
-                    for (i, &v) in self.settings.gains()[1..].iter().enumerate() {
-                        line.push(point(
-                            r.0 + r.2 * (i as f32 + 0.5) / 10.,
-                            r.1 + r.3 * (0.5 - v as f32 / 24.),
-                        ))
+                "RepeatButton" if self.repeat => {
+                    c.glow(r, self.active_light());
+                    c.rect(r, self.color("OnRepeat"))
+                }
+                "EqMeter" if self.index.is_some() => {
+                    // Align the analyser bins with the ten octave-spaced bands.
+                    let pos = |hz: i32| {
+                        r.0 + r.2 * ((0.5 + (hz as f32 / 31.25).log2()) / 10.).clamp(0., 1.)
+                    };
+                    let ink = self.color("Positive") & 0x00ffffff;
+                    for (edges, level) in crate::model::EDGES.windows(2).zip(&self.meter.bands) {
+                        let x = pos(edges[0]);
+                        let w = pos(edges[1]) - x - 3.;
+                        let h = r.3 * level.clamp(0., 1.);
+                        if w > 0. && h > 0. {
+                            c.rect(Rect(x + 1.5, r.bottom() - h, w, h), ink | 0x21000000);
+                            c.rect(Rect(x + 1.5, r.bottom() - h, w, 1.), ink | 0x70000000);
+                        }
                     }
-                    c.poly(&line, accent, 2.);
+                }
+                "EqGraph" => {
+                    for i in 0..=8 {
+                        let y = r.1 + r.3 * i as f32 / 8.;
+                        let (ink, width) = if i == 4 {
+                            (self.color("Line"), 1.5)
+                        } else {
+                            (self.color("SoftLine"), 1.)
+                        };
+                        c.line((r.0, y), (r.right(), y), ink, width);
+                    }
+                    c.eq_curve(r, self.settings.gains(), accent);
                 }
                 "MonoSwatch" => c.rect(
                     r,
@@ -258,10 +409,13 @@ impl Player {
                     if let Some(i) = number(id, "Band") {
                         let value = self.settings.gains()[i];
                         let x = r.0 + r.2 * 0.5;
-                        c.rect(Rect(x - 1., r.1 + 7., 2., r.3 - 14.), self.color("Line"));
+                        c.rect(Rect(x - 1., r.1 + 6., 2., r.3 - 12.), self.color("Line"));
                         let y = r.1 + 7. + (r.3 - 14.) * (0.5 - value as f32 / 24.);
-                        c.rect(Rect(x - 12., y - 4., 24., 8.), accent);
-                        c.line((x - 10., y), (x + 10., y), selected, 1.);
+                        let thumb = Rect((x - 14.).round(), (y - 7.).round(), 28., 14.);
+                        c.glow(thumb, self.light(accent, 10., 0.63));
+                        c.rect(thumb, self.color("Ground"));
+                        c.rect(Rect(thumb.0 + 1., thumb.1 + 1., 26., 12.), accent);
+                        c.rect(Rect(thumb.0 + 6., thumb.1 + 6., 16., 2.), selected);
                     }
                 }
             }
@@ -285,6 +439,37 @@ impl Player {
         };
         if let Some(old) = &o.text {
             let mut s = self.dynamic(id, old);
+            // Keep the numeric run in DataFace. Selecting the Japanese face for
+            // the entire caption also replaces its fixed-width spaces.
+            if id == "HistoryPanel"
+                && let Some(prefix) = s.strip_suffix('秒')
+            {
+                let unit = o.size;
+                c.text(
+                    Rect(r.0, r.1, r.2 - unit, r.3),
+                    prefix,
+                    &o.font,
+                    o.size,
+                    o.weight,
+                    ink,
+                    0,
+                );
+                c.text(
+                    Rect(r.right() - unit, r.1, unit, r.3),
+                    "秒",
+                    &o.font,
+                    o.size,
+                    o.weight,
+                    ink,
+                    2,
+                );
+                return;
+            }
+            if id == "LibraryArea" && old == "000" {
+                let extra = 8. * s.len().saturating_sub(3) as f32;
+                r.0 -= extra;
+                r.2 += extra + 5.;
+            }
             if matches!(id, "DashboardArtist" | "NowBy") && self.hover == "ArtistNow" {
                 ink = accent;
             }
@@ -313,42 +498,21 @@ impl Player {
                     self.color("ClockFrame")
                 }
             }
-            if id == "QueueConsole" && old == "0:00" {
-                let b = self.design.bounds("QueuePlaying", "QueueConsole");
-                let current = r.0 < b.right() - 173.;
-                s = timestamp(if current { self.elapsed } else { self.length });
-                r = Rect(
-                    if current {
-                        b.right() - 244.
-                    } else {
-                        b.right() - 168.
-                    },
-                    r.1,
-                    62.,
-                    r.3,
-                );
-                c.text(
-                    r,
-                    &s,
-                    &o.font,
-                    o.size,
-                    o.weight,
-                    ink,
-                    if current { 1 } else { 0 },
-                );
-                return;
-            }
             if let Some(on) = nav {
                 ink = if on { self.color("NavText") } else { quiet }
             }
+            // Warning colours do not change the text allocation. The exported
+            // "0%" box alone is too narrow for a three-digit volume.
+            if self.settings.volume > 100.
+                && (matches!(id, "ReadGain" | "Percent") || (id == "Gauges" && old == "0%"))
+            {
+                ink = if self.settings.volume > 200. {
+                    0xffff4431
+                } else {
+                    accent
+                };
+            }
             match id {
-                "ReadGain" | "Percent" if self.settings.volume > 100. => {
-                    ink = if self.settings.volume > 200. {
-                        0xffff4431
-                    } else {
-                        accent
-                    }
-                }
                 "EqButton" if self.settings.space() > 0 => ink = accent,
                 "EqBands" | "EqPreamp" if old == "0" => {
                     let pos = r.0 + r.2 / 2.;
@@ -373,9 +537,25 @@ impl Player {
                     c.text(r, &s, &o.font, o.size, o.weight, ink, 2);
                     return;
                 }
-                "Percent" | "Elapsed" | "ReadGain" | "SpaceValue" | "GrainValue" | "GlowValue"
-                | "QueueSummary" | "EqStatus" | "EqPower" | "MoscowCondition"
-                | "MoscowTemperature" | "CurrentOrigin" | "TitleText" | "Sub" => {
+                "EqStatus" => {
+                    c.text(
+                        Rect(r.right() - 122., r.1, 122., r.3),
+                        &s,
+                        &o.font,
+                        o.size,
+                        o.weight,
+                        if s == "LIVE" {
+                            self.color("Positive")
+                        } else {
+                            quiet
+                        },
+                        1,
+                    );
+                    return;
+                }
+                "Percent" | "Elapsed" | "ReadGain" | "GrainValue" | "GlowValue"
+                | "QueueSummary" | "EqPower" | "MoscowCondition" | "MoscowTemperature"
+                | "CurrentOrigin" | "TitleText" | "Sub" => {
                     r.2 = r.2.max(match id {
                         "Sub" | "TitleText" => 350.,
                         "CurrentOrigin" => 160.,
@@ -389,7 +569,16 @@ impl Player {
                 "Duration" | "ProgressValue" | "Gauges" if old == "0%" || id == "Duration" => {
                     r.0 -= 44.;
                     r.2 += 44.;
-                    c.text(r, &s, &o.font, o.size, o.weight, ink, 1);
+                    c.lit_text(
+                        r,
+                        &s,
+                        &o.font,
+                        o.size,
+                        o.weight,
+                        ink,
+                        1,
+                        (id == "ProgressValue").then(|| self.light(text, 8., 0.34)),
+                    );
                     return;
                 }
                 "LyricHint" if self.lyrics.data.is_some() => return,
@@ -421,7 +610,14 @@ impl Player {
             if id == "WeatherCell" && s.is_empty() {
                 s = "MSK 気温".into()
             }
-            c.text(
+            let glow = match id {
+                "MoscowTemperature" | "RainChance" | "SnowChance" => {
+                    Some(self.light(text, 8., 0.34))
+                }
+                "ReadGain" => Some(self.light(accent, 9., 0.44)),
+                _ => None,
+            };
+            c.lit_text(
                 Rect(r.0, r.1 - 2., r.2 + 2., r.3 + 4.),
                 &s,
                 &o.font,
@@ -429,6 +625,7 @@ impl Player {
                 o.weight,
                 ink,
                 o.align,
+                glow,
             );
         } else {
             if ink == 0x6effffff || id == "BeatAlarm" {
@@ -437,6 +634,9 @@ impl Player {
                 } else {
                     accent
                 };
+                if id == "BeatAlarm" && self.settings.theme != 0 {
+                    c.hatch_glow(r, self.light(self.color("ClockDigits"), 11., 0.8));
+                }
                 c.clip(r);
                 for i in -1..(r.2 / 12.) as i32 + 1 {
                     let x = r.0 + i as f32 * 12.;
@@ -449,38 +649,25 @@ impl Player {
                 return;
             }
             if id == "PlayButton" && o.path.is_empty() {
-                self.glow(c, r, accent, 12.)
+                c.glow(r, self.light(accent, 26., 0.8))
             }
             if id == "PlayButton" && !o.path.is_empty() && self.play {
                 c.rect(Rect(r.0 - 2., r.1, 6., r.3), selected);
                 c.rect(Rect(r.0 + 9., r.1, 6., r.3), selected);
                 return;
             }
+            if ((id == "SpeedButton" && self.speed == 1.)
+                || (id == "MuteButton" && self.settings.volume <= 0.))
+                && !o.path.is_empty()
+            {
+                c.icon_glow(
+                    o,
+                    self.light(self.color("LabelInk"), 8., 0.33),
+                    ink >> 24 != 0,
+                )
+            }
             if id == "MuteButton" && self.settings.volume > 0. {
-                let x = r.0;
-                let y = r.1;
-                c.poly(
-                    &[
-                        point(x, y + 4.),
-                        point(x + 3., y + 4.),
-                        point(x + 8., y),
-                        point(x + 8., y + 12.),
-                        point(x + 3., y + 8.),
-                        point(x, y + 8.),
-                        point(x, y + 4.),
-                    ],
-                    accent,
-                    1.5,
-                );
-                c.poly(
-                    &[
-                        point(x + 11., y + 2.),
-                        point(x + 13., y + 6.),
-                        point(x + 11., y + 10.),
-                    ],
-                    accent,
-                    1.4,
-                );
+                c.speaker(r, self.light(self.color("LabelInk"), 8., 0.33));
                 return;
             }
             if id == "SpeedButton" && self.speed != 1. {
@@ -496,16 +683,31 @@ impl Player {
                     } else {
                         (self.settings.volume as f32 / 100.).min(1.)
                     };
+                c.glow(r, self.light(ink, 10., 0.58));
                 c.rect(r, ink);
                 return;
             }
-            if id == "NowLike" && self.song().is_some_and(|s| s.is_liked) {
-                ink = self.color("Liked")
+            if id == "RepeatButton" && self.repeat {
+                edge = accent;
             }
-            if let Some(on) = choice
-                && ink >> 24 > 0
-            {
-                ink = if on { accent } else { self.color("Raised") }
+            if id == "NowLike" && self.song().is_some_and(|s| s.is_liked) {
+                ink = self.color("Liked");
+                edge = ink;
+                c.icon_glow(o, self.light(ink, 9., 0.62), true);
+            }
+            if let Some(on) = choice {
+                if ink >> 24 > 0 {
+                    ink = if on { accent } else { self.color("Raised") };
+                }
+                if edge >> 24 > 0 && (id.starts_with("Preset") || id == "EqPower") {
+                    edge = if on {
+                        accent
+                    } else if id == "EqPower" {
+                        self.color("Line")
+                    } else {
+                        self.color("SoftLine")
+                    };
+                }
             }
             if let Some(on) = nav
                 && ink >> 24 > 0
@@ -513,13 +715,29 @@ impl Player {
                 ink = if on { accent } else { self.color("Ground") }
             }
             if id.starts_with("Pulse") {
-                let shift = ((self.now() % 2200) as f32 / 2200. - 0.5) * 35.;
-                match id {
-                    "PulseTop" => r.1 += shift,
-                    "PulseLeft" => r.0 += shift,
-                    _ => r.0 -= shift,
+                // Use the source diagram's 456 x 206 coordinate system. The
+                // exported transform includes a snapshot of the WPF animation.
+                let node = self.design.bounds(self.page(), "RandomSource");
+                let sx = node.2 / 172.;
+                let sy = node.3 / 77.;
+                let (x, y, dx, dy, period) = match id {
+                    "PulseTop" => (228., 72., 228., 111., 1080),
+                    "PulseLeft" => (133., 156., 212., 125., 1580),
+                    "PulseRight" => (323., 156., 244., 125., 1580),
+                    _ => return,
+                };
+                let f = ((self.now() * 24 / 1000) * 1000 / 24 % period) as f32 / period as f32;
+                let mark = Rect(
+                    node.0 + (x + (dx - x) * f - 142. - 4.5) * sx,
+                    node.1 + (y + (dy - y) * f - 3. - 4.5) * sy,
+                    9. * sx,
+                    9. * sy,
+                );
+                let ink = self.color("Packet");
+                if self.settings.theme != 0 {
+                    c.glow(mark, self.light(ink, 12., 0.95));
                 }
-                c.rect(r, ink);
+                c.rect(mark, ink);
                 return;
             }
             c.shape(o, ink, edge);
@@ -546,7 +764,26 @@ impl Player {
                 c.rect(o.rect, self.color("ClockFrame"))
             }
             if o.hit {
-                hits.push((o.rect, o.id.clone()));
+                let area = if o.id == "SeekBar" {
+                    self.seek_bounds(o.rect)
+                } else {
+                    o.rect
+                };
+                hits.push((area, o.id.clone()));
+                let active = match o.id.as_str() {
+                    "LibraryTab" => matches!(
+                        self.tab.as_str(),
+                        "Files" | "Daily" | "Weekly" | "Likes" | "Sets"
+                    ),
+                    "HomeTab" | "SearchTab" | "WaveTab" | "QueueTab" | "FilesTab" | "DailyTab"
+                    | "WeeklyTab" | "LikesTab" | "SetsTab" => {
+                        o.id.trim_end_matches("Tab") == self.tab
+                    }
+                    _ => false,
+                };
+                if active {
+                    c.glow(o.rect, self.active_light());
+                }
                 if matches!(
                     o.id.as_str(),
                     "FilesTab"
@@ -569,6 +806,15 @@ impl Player {
             return self.artist_area();
         }
         let mut r = self.design.bounds(self.page(), "LibraryArea");
+        // DockPanel's first 30 DIPs belong to the XAML table header.
+        if self.design.screens[self.page()]
+            .iter()
+            .any(|o| o.id == "LibraryArea" && o.text.as_deref() == Some("000"))
+            && !(self.tab == "Search" && self.artists.strip())
+        {
+            r.1 += 30.;
+            r.3 = (r.3 - 30.).max(0.);
+        }
         if self.tab == "Search" && self.artists.strip() && !self.artists.all {
             r.1 += 80.;
             r.3 -= 80.
@@ -661,7 +907,7 @@ impl Player {
                     ))
                 }
                 let heart = Rect(row.right() - 44., row.1 + 5., 38., 48.);
-                c.label(
+                c.lit_text(
                     heart,
                     if t.is_playlist {
                         "›"
@@ -670,12 +916,17 @@ impl Player {
                     } else {
                         "♡"
                     },
+                    "Segoe UI",
                     22.,
+                    500,
                     if t.is_liked {
                         self.color("Liked")
                     } else {
                         self.color("Quiet")
                     },
+                    0,
+                    (t.is_liked && !t.is_playlist)
+                        .then(|| self.light(self.color("Liked"), 9., 0.62)),
                 );
                 if !t.is_playlist {
                     if heart.1 < r.bottom() {
@@ -721,7 +972,7 @@ impl Player {
                 r.2 - 40.,
                 pitch,
             );
-            c.text(
+            c.lit_text(
                 bounds,
                 &line.text,
                 "Segoe UI",
@@ -733,6 +984,7 @@ impl Player {
                     self.color("Text")
                 },
                 2,
+                (active == Some(i)).then(|| self.light(self.color("Accent"), 12., 0.54)),
             );
             if line.at >= 0 {
                 hits.push((bounds, format!("Line{i}")))
@@ -803,10 +1055,7 @@ impl Player {
             if self.page() == "QueuePlaying" {
                 let b = d.bounds("QueuePlaying", "QueueConsole");
                 c.cover(&t.artwork, Rect(b.0 + 10., b.1 + 9., 60., 60.));
-                c.rect(
-                    Rect(b.0 + 84., b.bottom() - 13., (b.2 - 352.) * self.frac(), 3.),
-                    self.color("Positive"),
-                );
+                self.queue_console(c, b, &t.artist, &t.name);
             }
         }
         if self.tab != "Home"
@@ -821,7 +1070,7 @@ impl Player {
             let r = self.row_area();
             c.label(
                 Rect(r.0 + 12., r.1 + 12., r.2 - 20., 32.),
-                "一致する曲がありません  /  Ничего не найдено",
+                "該当楽曲なし",
                 14.,
                 self.color("Quiet"),
             );
@@ -833,17 +1082,20 @@ impl Player {
         if self.tab == "Home" && self.expanded.is_none() {
             let r = d.bounds(self.page(), "SourcePanel");
             if self.index.is_some_and(|i| i + 1 < self.queue.len()) {
-                let btn = Rect(r.right() - 146., r.1 + 4., 66., 24.);
-                c.rim(btn, self.color("Line"), 1.);
-                c.label(
+                let queue = d.bounds(self.page(), "OpenQueue");
+                let btn = Rect(queue.0 - 70., queue.1, 64., queue.3);
+                c.text(
                     btn,
                     if self.shows_next {
                         "音源選択"
                     } else {
                         "次曲"
                     },
+                    "Geist",
                     13.,
-                    self.color("Positive"),
+                    400,
+                    self.color("LabelInk"),
+                    2,
                 );
                 hits.push((btn, "NextList".into()));
                 if self.shows_next {
@@ -883,20 +1135,19 @@ impl Player {
                 self.draw_lyrics(c, &mut hits)
             }
         }
-        for (r, id) in &hits {
-            if id == &self.hover && r.2 < 600. && r.3 < 90. {
-                c.rect(*r, self.color("HoverTint"));
-            }
-        }
         if self.hover == "SeekBar" {
-            let r = d.bounds(self.page(), "SeekBar");
-            let x = self.mouse.0.clamp(38., d.w - 38.);
-            c.rect(Rect(x - 35., r.1 - 25., 70., 24.), self.color("Panel"));
-            c.label(
-                Rect(x - 19., r.1 - 25., 54., 24.),
-                &timestamp(((x - r.0) / r.2).clamp(0., 1.) as f64 * self.length),
+            let r = self.seek_bounds(d.bounds(self.page(), "SeekBar"));
+            let x = self.mouse.0.clamp(54., d.w - 54.);
+            let tip = Rect(x - 50., r.1 - 25., 100., 24.);
+            c.rect(tip, self.color("Panel"));
+            c.text(
+                tip,
+                &timestamp(((x - r.0 - 8.) / (r.2 - 16.)).clamp(0., 1.) as f64 * self.length),
+                "Geist Mono",
                 13.,
+                500,
                 self.color("Text"),
+                2,
             )
         }
         if !self.notice.is_empty() {

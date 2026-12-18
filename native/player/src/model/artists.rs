@@ -453,7 +453,7 @@ impl Player {
                 )
             };
             if rc.0 as usize <= 32 {
-                self.say("Не удалось открыть ссылку")
+                self.say("関連先を開けません")
             }
         }
     }

@@ -87,10 +87,7 @@ impl Drop for Audio {
 }
 
 fn invalid() -> Error {
-    Error::new(
-        windows::Win32::Foundation::E_FAIL,
-        "Не удалось декодировать аудио",
-    )
+    Error::new(windows::Win32::Foundation::E_FAIL, "音声を復号できません")
 }
 
 // Overlap-add at the best matching waveform offset. The input cursor moves

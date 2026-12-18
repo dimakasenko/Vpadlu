@@ -167,6 +167,9 @@ static class Layout
         try {
             File.WriteAllText(Path.Combine(folder.FullName,"appearance.txt"),theme+"\n#F1F4F7\n0,0,0\n50,50,50");
             w=new MainWindow(true,folder.FullName){Width=x,Height=y};
+            // Only the dashboard owns a clock in the native player. Remove the
+            // compact host before measuring so the header reclaims its column.
+            ((Panel)w.MonitorSpace.Parent).Children.Remove(w.MonitorSpace);
             w.Show();
             await w.ShowTab("Home");
             await Task.Delay(450);

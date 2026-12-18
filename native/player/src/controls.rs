@@ -41,7 +41,7 @@ impl Player {
             self.settings.mono = color
         }
         if self.focus == "LikesQuery" {
-            self.refilter();
+            self.filter_input();
             self.scroll = 0
         }
     }
@@ -218,7 +218,7 @@ impl Player {
             }
             "TrackTime" => self.wall = false,
             "LocalTime" => self.wall = true,
-            "BigClock" | "Digital" => self.wall = !self.wall,
+            "BigClock" => self.wall = !self.wall,
             "PhaseMode" | "FullScope" | "Meters" | "LevelsMode" | "Traces" | "HistoryMode" => {
                 let mode = match id {
                     "Meters" | "LevelsMode" => 1,
@@ -266,7 +266,7 @@ impl Player {
                     self.settings.mono = color;
                     self.popup("")
                 } else {
-                    self.say("Введите #RGB или #RRGGBB")
+                    self.say("#RGB または #RRGGBB を入力してください")
                 }
             }
             _ => {
@@ -365,7 +365,7 @@ impl Player {
             .find(|h| h.1 == id)
             .map(|h| h.0)
             .unwrap_or_default();
-        let pct = ((self.mouse.0 - r.0 - 6.) / (r.2 - 12.).max(1.)).clamp(0., 1.);
+        let pct = ((self.mouse.0 - r.0 - 8.) / (r.2 - 16.).max(1.)).clamp(0., 1.);
         let change = |v: &mut u8, initial| {
             *v = if reset {
                 initial
