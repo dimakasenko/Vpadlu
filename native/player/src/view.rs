@@ -17,7 +17,6 @@ fn number(s: &str, prefix: &str) -> Option<usize> {
     s.strip_prefix(prefix)?.parse().ok()
 }
 const THUMB_WIDTH: f32 = 11.;
-const HEART_RED: u32 = 0xfff00012;
 
 fn slider_range(id: &str, r: Rect) -> (f32, f32) {
     let inset = match id {
@@ -787,11 +786,7 @@ impl Player {
                 || (id == "NowLike" && self.song().is_some_and(|s| self.liked(s)))
             {
                 let filled = id == "NowLike";
-                edge = if filled {
-                    HEART_RED
-                } else {
-                    self.color("Liked")
-                };
+                edge = if filled { accent } else { self.color("Liked") };
                 if filled {
                     ink = edge;
                 }
@@ -1013,6 +1008,7 @@ impl Player {
                 }
                 let heart = Rect(row.right() - 44., row.1 + 5., 38., 48.);
                 let liked = !t.is_playlist && self.liked(t);
+                let heart_color = self.color(if liked { "Accent" } else { "Quiet" });
                 c.lit_text(
                     heart,
                     if t.is_playlist {
@@ -1025,13 +1021,9 @@ impl Player {
                     "Segoe UI",
                     22.,
                     500,
-                    if liked {
-                        HEART_RED
-                    } else {
-                        self.color("Quiet")
-                    },
+                    heart_color,
                     0,
-                    liked.then(|| self.light(HEART_RED, 9., 0.62)),
+                    liked.then(|| self.light(heart_color, 9., 0.62)),
                 );
                 if !t.is_playlist {
                     if heart.1 < r.bottom() {

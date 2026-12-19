@@ -622,6 +622,27 @@ pub fn run() -> Result<()> {
         pixels[center + 2] > 150 && pixels[center + 1] < 100,
         "liked row needs a filled red heart"
     );
+    let original_color = p.settings.mono;
+    p.settings.mono = 0xff8b00ff;
+    Song::make_mut(&mut p.queue[0]).is_liked = true;
+    Song::make_mut(&mut p.rows[0]).is_liked = true;
+    snapshot(&mut p, &c, "purple-likes")?;
+    let pixels = c.pixels(p.width, p.height)?;
+    let now = p.design.bounds(p.page(), "NowLike");
+    let dock_center =
+        ((now.1 + now.3 / 2.) as usize * p.width as usize + (now.0 + now.2 / 2.) as usize) * 4;
+    for offset in [center, dock_center] {
+        assert!(
+            pixels[offset] > 190
+                && pixels[offset + 1] < 60
+                && pixels[offset + 2] > 90
+                && pixels[offset + 2] < 190,
+            "liked hearts must follow the purple accent"
+        );
+    }
+    Song::make_mut(&mut p.queue[0]).is_liked = false;
+    Song::make_mut(&mut p.rows[0]).is_liked = false;
+    p.settings.mono = original_color;
     let header = p.design.bounds(p.page(), "LibraryArea");
     assert!(p.row_area().1 >= header.1 + 30.);
     assert_ne!(p.hit(header.0 + 34., header.1 + 20.), "Row0");

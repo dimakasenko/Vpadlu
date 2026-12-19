@@ -208,6 +208,32 @@ impl Design {
         let mut data: Self = serde_json::from_slice(&buf).expect("design");
         (data.w, data.h) = SIZES[index % 5];
         data.index = index;
+        // Adapt the WPF frame before fit() captures its base geometry. The
+        // Japanese glyphs sit slightly below DirectWrite's line center.
+        if let Some(home) = data.screens.get_mut("Home") {
+            let mut likes = false;
+            for op in home {
+                if op.id == "LikesSource" && op.bounds {
+                    likes = true;
+                }
+                if !likes {
+                    continue;
+                }
+                if op.id == "LikesSource" && op.text.is_some() {
+                    op.rect.1 -= op.size * 0.075;
+                    break;
+                }
+                if op.id == "Face" || op.id == "LikesSource" {
+                    let pad = op.rect.2 * 0.018;
+                    let mid = op.rect.1 + op.rect.3 * 0.5;
+                    op.rect.1 -= pad;
+                    op.rect.3 += 2. * pad;
+                    for point in op.path.iter_mut().flat_map(|path| path.chunks_exact_mut(2)) {
+                        point[1] += if point[1] < mid { -pad } else { pad };
+                    }
+                }
+            }
+        }
         data
     }
     pub fn bounds(&self, page: &str, id: &str) -> Rect {
