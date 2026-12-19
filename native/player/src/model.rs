@@ -355,6 +355,7 @@ pub struct Player {
     library: Browser,
     like: Browser,
     like_task: Option<(Song, bool, bool)>,
+    confirmed_likes: HashMap<String, bool>,
     like_at: i64,
     search_script: String,
     next_scan: i64,
@@ -451,6 +452,7 @@ impl Player {
             library: Browser::default(),
             like: Browser::default(),
             like_task: None,
+            confirmed_likes: HashMap::new(),
             like_at: 0,
             search_script: String::new(),
             next_scan: 0,
@@ -998,6 +1000,20 @@ impl Player {
             false,
         );
     }
+    // A card can be parsed before SoundCloud initializes its heart. Show
+    // pending changes immediately, keeping the underlying data reversible.
+    pub fn liked(&self, track: &Track) -> bool {
+        if let Some((pending, want, _)) = &self.like_task
+            && pending.link == track.link
+        {
+            return *want;
+        }
+        self.confirmed_likes
+            .get(&track.link)
+            .copied()
+            .unwrap_or(track.is_liked)
+    }
+
     pub fn like(&mut self, track: Song) {
         if track.local() || track.is_playlist || self.like_task.is_some() {
             return;
@@ -1013,7 +1029,7 @@ impl Player {
             )
             .is_ok()
         {
-            let want = !track.is_liked;
+            let want = !self.liked(&track);
             self.like_task = Some((track, want, false));
             self.like_at = self.now();
             self.last_like_poll = self.like_at;
@@ -1219,9 +1235,14 @@ impl Player {
             let link = &track.link;
             for value in self.like.tick() {
                 match net::text(&value) {
-                    "login" => {
-                        self.say("音楽庫から SoundCloud にログインしてください");
+                    "login" | "WebView2 error" => {
+                        self.say(if value == "login" {
+                            "音楽庫から SoundCloud にログインしてください"
+                        } else {
+                            "SoundCloud で愛聴曲の変更を確認できません"
+                        });
                         self.like_task = None;
+                        break;
                     }
                     "sent" => self.like_task = Some((track.clone(), want, true)),
                     s if s == if want { "liked" } else { "clear" } => {

@@ -592,8 +592,16 @@ pub fn run() -> Result<()> {
             song
         })
         .collect();
+    Song::make_mut(&mut p.rows[1]).is_liked = true;
     p.hover = "DockTrack".into();
     snapshot(&mut p, &c, "red-likes")?;
+    let heart = p.hits.iter().find(|(_, id)| id == "Like1").unwrap().0;
+    let pixels = c.pixels(p.width, p.height)?;
+    let center = ((heart.1 + 24.) as usize * p.width as usize + (heart.0 + 7.) as usize) * 4;
+    assert!(
+        pixels[center + 2] > 150 && pixels[center + 1] < 100,
+        "liked row needs a filled red heart"
+    );
     let header = p.design.bounds(p.page(), "LibraryArea");
     assert!(p.row_area().1 >= header.1 + 30.);
     assert_ne!(p.hit(header.0 + 34., header.1 + 20.), "Row0");

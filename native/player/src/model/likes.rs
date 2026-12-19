@@ -367,6 +367,7 @@ impl Player {
     pub(super) fn reset_likes(&mut self, forget: bool) {
         self.like.close();
         self.like_task = None;
+        self.confirmed_likes.clear();
         self.likes.flush();
         if forget && let Some(path) = self.likes_path() {
             let _ = fs::remove_file(path.with_extension("json"));
@@ -439,6 +440,7 @@ impl Player {
         }
     }
     pub(super) fn update_like(&mut self, song: Song, liked: bool) {
+        self.confirmed_likes.insert(song.link.clone(), liked);
         self.ensure_likes();
         if self.likes.path.as_os_str().is_empty() {
             return;
@@ -521,6 +523,28 @@ mod tests {
             end,
             empty: false,
         }
+    }
+
+    #[test]
+    fn heart_follows_pending_and_confirmed_changes_across_lists() {
+        let mut p = Player::new(HWND::default(), Profile::default(), 1190, 838, true);
+        let stale = track(1);
+        p.like_task = Some((track(1), true, false));
+        assert!(p.liked(&stale));
+        assert!(!p.liked(&track(2)));
+        p.like_task = None;
+        assert!(!p.liked(&stale));
+        p.update_like(track(1), true);
+        assert!(p.liked(&stale));
+        p.like_task = Some((track(1), false, true));
+        assert!(!p.liked(&stale));
+        p.like_task = None;
+        assert!(p.liked(&stale));
+        p.update_like(track(1), false);
+        assert!(!p.liked(&stale));
+        p.update_like(track(1), true);
+        p.reset_likes(false);
+        assert!(!p.liked(&stale));
     }
 
     #[test]

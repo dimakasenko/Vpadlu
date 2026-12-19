@@ -17,6 +17,7 @@ fn number(s: &str, prefix: &str) -> Option<usize> {
     s.strip_prefix(prefix)?.parse().ok()
 }
 const THUMB_WIDTH: f32 = 11.;
+const HEART_RED: u32 = 0xfff00012;
 
 fn slider_range(id: &str, r: Rect) -> (f32, f32) {
     let inset = match id {
@@ -763,10 +764,14 @@ impl Player {
                 return;
             }
             if (id == "RepeatButton" && self.repeat)
-                || (id == "NowLike" && self.song().is_some_and(|s| s.is_liked))
+                || (id == "NowLike" && self.song().is_some_and(|s| self.liked(s)))
             {
                 let filled = id == "NowLike";
-                edge = self.color("Liked");
+                edge = if filled {
+                    HEART_RED
+                } else {
+                    self.color("Liked")
+                };
                 if filled {
                     ink = edge;
                 }
@@ -987,11 +992,12 @@ impl Player {
                     ))
                 }
                 let heart = Rect(row.right() - 44., row.1 + 5., 38., 48.);
+                let liked = !t.is_playlist && self.liked(t);
                 c.lit_text(
                     heart,
                     if t.is_playlist {
                         "›"
-                    } else if t.is_liked {
+                    } else if liked {
                         "♥"
                     } else {
                         "♡"
@@ -999,14 +1005,13 @@ impl Player {
                     "Segoe UI",
                     22.,
                     500,
-                    if t.is_liked {
-                        self.color("Liked")
+                    if liked {
+                        HEART_RED
                     } else {
                         self.color("Quiet")
                     },
                     0,
-                    (t.is_liked && !t.is_playlist)
-                        .then(|| self.light(self.color("Liked"), 9., 0.62)),
+                    liked.then(|| self.light(HEART_RED, 9., 0.62)),
                 );
                 if !t.is_playlist {
                     if heart.1 < r.bottom() {
