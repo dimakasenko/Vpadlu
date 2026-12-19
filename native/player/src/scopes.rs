@@ -387,19 +387,26 @@ pub fn draw(p: &Player, c: &Canvas, r: Rect, mode: usize, compact: bool) {
                 c.line((trail.0, b), (trail.right(), b), grid, 1.);
                 let color = trails[idx % 3];
                 if p.index.is_some() || meter.energy > 0. {
-                    let points: Vec<_> = (0..120)
-                        .map(|k| {
-                            point(
-                                trail.0 + length * k as f32 / 119.,
-                                b + lane * (0.31 - 0.62 * meter.past(k)[idx]),
-                            )
-                        })
-                        .collect();
+                    // Slide the 100 ms samples every frame, joining the newest
+                    // one to the current level at the stationary right edge.
+                    let phase = meter.history_phase();
+                    let mut points = Vec::with_capacity(121);
+                    for k in 0..120 {
+                        points.push(point(
+                            trail.0 + length * (k as f32 - phase) / 119.,
+                            b + lane * (0.31 - 0.62 * meter.past(k)[idx]),
+                        ));
+                    }
+                    if phase > 0. {
+                        points.push(point(trail.right(), b + lane * (0.31 - 0.62 * value)));
+                    }
+                    c.clip(trail);
                     let opacity = 0.24 + 0.76 * (meter.energy * 3.).min(1.);
                     if !original {
                         c.poly(&points, alpha(color, opacity * 0.14), 5.);
                     }
                     c.poly(&points, alpha(color, opacity), 1.6);
+                    c.pop();
                 }
                 c.line(
                     (trail.right(), trail.1),

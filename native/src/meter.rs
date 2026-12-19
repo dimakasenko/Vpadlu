@@ -42,6 +42,13 @@ impl Default for Meter {
 }
 
 impl Meter {
+    /// Fraction of a history sample elapsed at the last display update.
+    pub fn history_phase(&self) -> f32 {
+        if self.sampled == 0 {
+            return 0.;
+        }
+        (self.advanced - self.sampled).clamp(0, 100) as f32 / 100.
+    }
     pub fn past(&self, index: usize) -> &[f32; GROUPS] {
         &self.history[(self.head as usize + index % HISTORY) % HISTORY]
     }
@@ -154,7 +161,11 @@ mod tests {
         m.advance(3000, true);
         assert!(m.beat > 0. && m.energy > 0.8);
         assert_eq!(m.history[0], m.levels);
+        assert_eq!(m.history_phase(), 0.);
+        m.advance(3050, true);
+        assert_eq!(m.history_phase(), 0.5);
         m.advance(3099, true);
+        assert_eq!(m.history_phase(), 0.99);
         assert_eq!(m.head, 1);
         m.advance(3300, true);
         assert_eq!(m.head, 4);

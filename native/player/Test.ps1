@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Network,[switch]$Artists,[switch]$Collection,[string]$AudioFile="build\rust-tools\long.mp3")
+param([switch]$Network,[switch]$Artists,[switch]$Collection,[string]$AudioFile="build\rust-tools\long.mp3",[switch]$Likes,[switch]$Covers)
 $ErrorActionPreference='Stop'
 Push-Location (Resolve-Path "$PSScriptRoot/../..")
 try{
@@ -41,12 +41,13 @@ try{
         $jobs+=Start-PlayerCheck 'online' @('--check-online') @{'online'='covers=\d+ rows=[1-9]\d* ready=true playback=true .*eq=true flags=7\b'}
         $jobs+=Start-PlayerCheck 'genius' @('--check','--genius','"умрувмае - кара.mp3"') @{'lyrics'='lines=[1-9]\d* .*source=Genius .*matched=true'} $true
     }
+    if($Likes -or $Covers){$jobs+=Start-PlayerCheck 'likes' @('--check-likes') @{'likes'='first=[1-9]\d* total=[1-9]\d+ found=true restored=true complete=true'}}
     if($Collection){$jobs+=Start-PlayerCheck 'collection' @('--check-collection') @{'collection'='likes=[1-9]\d* recommendations=[1-9]\d* queue=[1-9]\d* playing=true ready=true'}}
     if($Artists){$jobs+=Start-PlayerCheck 'artists' @('--check-artists') @{'artists'='passed'}}
     $fail=@()
     foreach($job in $jobs){
         $p=$job.Process
-        $timeout=if($job.Name -eq 'artists'){180000}else{85000}
+        $timeout=if($job.Name -in 'artists','likes'){180000}else{85000}
         if(!$p.WaitForExit($timeout)){$p.Kill();$fail+=$job.Name;continue}
         if($p.ExitCode -ne 0){$fail+=$job.Name}
         foreach($key in $job.Checks.Keys){
@@ -57,4 +58,11 @@ try{
         Get-Content "$($job.Dir)/error.log" -ErrorAction SilentlyContinue
     }
     if($fail){throw "Player check failed ($($fail -join ', '))"}
+    if($Covers){
+        $dir = Join-Path $qa 'likes'
+        $check = Start-Process -FilePath $exe -ArgumentList '--check-ui','--check-covers' -WindowStyle Hidden -WorkingDirectory $dir -PassThru
+        if(!$check.WaitForExit(70000)){$check.Kill(); throw 'Cover check timeout'}
+        if($check.ExitCode -ne 0){throw 'Cover check failed'}
+        Get-Content -LiteralPath (Join-Path $dir 'covers.log')
+    }
 }finally{Pop-Location}

@@ -365,7 +365,7 @@ impl Player {
             .find(|h| h.1 == id)
             .map(|h| h.0)
             .unwrap_or_default();
-        let pct = ((self.mouse.0 - r.0 - 8.) / (r.2 - 16.).max(1.)).clamp(0., 1.);
+        let pct = crate::view::slider_fraction(&id, r, self.mouse.0);
         let change = |v: &mut u8, initial| {
             *v = if reset {
                 initial

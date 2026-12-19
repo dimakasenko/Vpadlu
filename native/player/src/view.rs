@@ -16,15 +16,37 @@ fn timestamp(t: f64) -> String {
 fn number(s: &str, prefix: &str) -> Option<usize> {
     s.strip_prefix(prefix)?.parse().ok()
 }
-fn slider(c: &Canvas, p: &Player, r: Rect, v: f32, seek: bool) {
-    let x = r.0 + 8. + (r.2 - 16.) * v.clamp(0., 1.);
+const THUMB_WIDTH: f32 = 11.;
+
+fn slider_range(id: &str, r: Rect) -> (f32, f32) {
+    let inset = match id {
+        "Volume" | "SeekBar" => THUMB_WIDTH / 2.,
+        _ => 8.,
+    };
+    (r.0 + inset, (r.2 - 2. * inset).max(1.))
+}
+
+pub(crate) fn slider_fraction(id: &str, r: Rect, x: f32) -> f32 {
+    let (start, travel) = slider_range(id, r);
+    ((x - start) / travel).clamp(0., 1.)
+}
+
+fn slider(c: &Canvas, p: &Player, r: Rect, v: f32, id: &str) {
+    let (start, travel) = slider_range(id, r);
+    let x = start + travel * v.clamp(0., 1.);
     let y = r.1 + r.3 * 0.5;
     let ink = p.color("Accent");
-    let track = Rect(r.0, (y - 2.5).round(), r.2, 5.);
+    let left = r.0.round();
+    let track = Rect(left, (y - 2.5).round(), r.right().round() - left, 5.);
     c.rect(track, p.color("Trough"));
-    let fill = Rect(r.0, track.1, x - r.0, track.3);
-    let knob = Rect((x - 5.5).round(), (y - 9.).round(), 11., 18.);
-    let (a, b) = if seek {
+    let fill = Rect(left, track.1, x - left, track.3);
+    let knob = Rect(
+        (x - THUMB_WIDTH / 2.).round(),
+        (y - 9.).round(),
+        THUMB_WIDTH,
+        18.,
+    );
+    let (a, b) = if id == "SeekBar" {
         ((13., 0.92), (12., 0.85))
     } else {
         ((11., 0.72), (10., 0.63))
@@ -38,7 +60,8 @@ fn slider(c: &Canvas, p: &Player, r: Rect, v: f32, seek: bool) {
     let channel = |shift: u32| (((ink >> shift) & 255) * 96 + 50) / 100;
     let core = 0xff000000 | (channel(16) << 16) | (channel(8) << 8) | channel(0);
     c.rect(fill, core);
-    c.rect(Rect(x - 8., track.1, 8., track.3), ink);
+    let cap = fill.2.min(8.);
+    c.rect(Rect(x - cap, track.1, cap, track.3), ink);
     c.glow(knob, p.light(ink, b.0, b.1));
     c.rect(knob, ink);
     c.rect(Rect(knob.0 + 2., knob.1 + 2., 7., 14.), p.color("Text"));
@@ -111,6 +134,18 @@ impl Player {
         let extra = |seconds: f64| timestamp(seconds).len().saturating_sub(4) as f32 * 8.;
         let left = extra(self.elapsed);
         Rect(r.0 + left, r.1, r.2 - left - extra(self.length), r.3)
+    }
+    // The exported dock and its caption both end after "00". Grow them
+    // together, leaving room for the last glyph even at fractional DPI.
+    fn queue_bounds(&self, mut r: Rect) -> Rect {
+        let extra = self
+            .queue
+            .len()
+            .checked_ilog10()
+            .unwrap_or(0)
+            .saturating_sub(1);
+        r.2 += 8. + extra as f32 * 12.;
+        r
     }
     fn frac(&self) -> f32 {
         if self.length > 0. {
@@ -195,6 +230,22 @@ impl Player {
             .into(),
             "Sub" if self.tab == "Search" && self.artists.all => {
                 format!("ARTISTS    /    {:02}", self.artists.list.len())
+            }
+            "Sub" if self.likes_page() => {
+                let total = self.rows.len();
+                let count = if self.filter.trim().is_empty() {
+                    total.to_string()
+                } else {
+                    format!("{} / {total}", self.display_len())
+                };
+                let state = if self.syncing_likes() {
+                    "同期中…"
+                } else if self.likes_stalled() {
+                    "同期未完了"
+                } else {
+                    "SoundCloud"
+                };
+                format!("{state}   ·   {count}")
             }
             "Sub" if !self.rows.is_empty() => format!(
                 "{}   ·   {}",
@@ -308,6 +359,15 @@ impl Player {
                 return;
             }
         }
+        // Some WPF scenes were captured with repeat already on. Ignore
+        // their baked button fill and use only the live state for the arrows.
+        if id == "RepeatButton" && !o.bounds && o.path.is_empty() {
+            return;
+        }
+        // The WPF title bar exports a second divider directly above AccentLine.
+        if id == "TitleBar" && r.3 == 0. && o.width > 0. {
+            return;
+        }
         if id == "AccentLine" {
             // Match the WPF DrawSpectrum accent without carrying a stale beat
             // into the library when audio analysis has stopped.
@@ -319,7 +379,11 @@ impl Player {
             let alpha = ((ink >> 24) as f32 * (0.65 + 0.35 * beat)).round() as u32;
             ink = (ink & 0xffffff) | (alpha << 24);
         }
-        let mut edge = self.tint(o.stroke);
+        let mut edge = match id {
+            "CloseButton" if !o.path.is_empty() => self.color("LabelInk"),
+            "RepeatButton" => self.color("Neutral"),
+            _ => self.tint(o.stroke),
+        };
         let accent = self.color("Accent");
         let quiet = self.color("Quiet");
         let text = self.color("Text");
@@ -336,24 +400,24 @@ impl Player {
                     self,
                     r,
                     (core::position(self.settings.volume) / 113.) as f32,
-                    false,
+                    id,
                 ),
-                "SeekBar" => slider(c, self, self.seek_bounds(r), self.frac(), true),
+                "SeekBar" => slider(c, self, self.seek_bounds(r), self.frac(), id),
                 "GrainSlider" => slider(
                     c,
                     self,
                     r,
                     self.settings.grain[self.settings.theme] as f32 / 100.,
-                    false,
+                    id,
                 ),
                 "GlowSlider" => slider(
                     c,
                     self,
                     r,
                     self.settings.glow[self.settings.theme] as f32 / 100.,
-                    false,
+                    id,
                 ),
-                "SpaceSlider" => slider(c, self, r, self.settings.eq.space as f32 / 100., false),
+                "SpaceSlider" => slider(c, self, r, self.settings.eq.space as f32 / 100., id),
                 "Profile" | "Query" | "LikesQuery" | "MonoHex" => {
                     let value = match id {
                         "Query" => &self.query,
@@ -368,10 +432,6 @@ impl Player {
                     if id == self.focus {
                         c.rect(Rect(r.0, r.bottom() - 1., r.2, 1.), accent)
                     }
-                }
-                "RepeatButton" if self.repeat => {
-                    c.glow(r, self.active_light());
-                    c.rect(r, self.color("OnRepeat"))
                 }
                 "EqMeter" if self.index.is_some() => {
                     // Align the analyser bins with the ten octave-spaced bands.
@@ -465,10 +525,24 @@ impl Player {
                 );
                 return;
             }
-            if id == "LibraryArea" && old == "000" {
-                let extra = 8. * s.len().saturating_sub(3) as f32;
+            // The export measures only three digits. Move the caption and
+            // the start of the number together, keeping the right edge fixed.
+            if id == "LibraryArea" && (old == "000" || old.starts_with("表示件数")) {
+                let extra = self.display_len().to_string().len().saturating_sub(3) as f32 * o.size;
                 r.0 -= extra;
-                r.2 += extra + 5.;
+                if old == "000" {
+                    r.2 += extra + 5.;
+                    c.text(
+                        Rect(r.0 - 6., r.1 - 2., r.2 + 6., r.3 + 4.),
+                        &s,
+                        &o.font,
+                        o.size,
+                        o.weight,
+                        ink,
+                        1,
+                    );
+                    return;
+                }
             }
             if matches!(id, "DashboardArtist" | "NowBy") && self.hover == "ArtistNow" {
                 ink = accent;
@@ -553,9 +627,10 @@ impl Player {
                     );
                     return;
                 }
-                "Percent" | "Elapsed" | "ReadGain" | "GrainValue" | "GlowValue"
-                | "QueueSummary" | "EqPower" | "MoscowCondition" | "MoscowTemperature"
-                | "CurrentOrigin" | "TitleText" | "Sub" => {
+                "QueueSummary" => r = self.queue_bounds(r),
+                "Percent" | "Elapsed" | "ReadGain" | "GrainValue" | "GlowValue" | "EqPower"
+                | "MoscowCondition" | "MoscowTemperature" | "CurrentOrigin" | "TitleText"
+                | "Sub" => {
                     r.2 = r.2.max(match id {
                         "Sub" | "TitleText" => 350.,
                         "CurrentOrigin" => 160.,
@@ -687,13 +762,15 @@ impl Player {
                 c.rect(r, ink);
                 return;
             }
-            if id == "RepeatButton" && self.repeat {
-                edge = accent;
-            }
-            if id == "NowLike" && self.song().is_some_and(|s| s.is_liked) {
-                ink = self.color("Liked");
-                edge = ink;
-                c.icon_glow(o, self.light(ink, 9., 0.62), true);
+            if (id == "RepeatButton" && self.repeat)
+                || (id == "NowLike" && self.song().is_some_and(|s| s.is_liked))
+            {
+                let filled = id == "NowLike";
+                edge = self.color("Liked");
+                if filled {
+                    ink = edge;
+                }
+                c.icon_glow(o, self.light(edge, 9., 0.62), filled);
             }
             if let Some(on) = choice {
                 if ink >> 24 > 0 {
@@ -746,6 +823,9 @@ impl Player {
     fn scene(&self, c: &Canvas, key: &str, hits: &mut Vec<(Rect, String)>) {
         let mut replacing = false;
         for o in &self.design.screens[key] {
+            if o.id == "More" && self.likes_page() && !self.likes_stalled() {
+                continue;
+            }
             if o.bounds && o.id == "Instruments" {
                 replacing = false
             }
@@ -764,10 +844,10 @@ impl Player {
                 c.rect(o.rect, self.color("ClockFrame"))
             }
             if o.hit {
-                let area = if o.id == "SeekBar" {
-                    self.seek_bounds(o.rect)
-                } else {
-                    o.rect
+                let area = match o.id.as_str() {
+                    "SeekBar" => self.seek_bounds(o.rect),
+                    "DockQueue" => self.queue_bounds(o.rect),
+                    _ => o.rect,
                 };
                 hits.push((area, o.id.clone()));
                 let active = match o.id.as_str() {
@@ -824,12 +904,9 @@ impl Player {
     fn draw_rows(&self, c: &Canvas, hits: &mut Vec<(Rect, String)>) {
         let r = self.row_area();
         c.clip(r);
-        for (i, (index, t)) in self
-            .display_rows()
-            .skip(self.scroll)
-            .take((r.3 / 58.).ceil() as usize)
-            .enumerate()
-        {
+        let visible = (r.3 / 58.).ceil() as usize;
+        let mut rows = self.display_rows().skip(self.scroll);
+        for (i, (index, t)) in rows.by_ref().take(visible).enumerate() {
             let row = Rect(r.0, r.1 + 58. * i as f32, r.2, 58.);
             let active = self.song().is_some_and(|s| s.link == t.link);
             if active {
@@ -840,22 +917,45 @@ impl Player {
                 Rect(row.0, row.bottom() - 1., r.2, 1.),
                 self.color("Divider"),
             );
+            let cover = Rect(row.0 + 10., row.1 + 7., 44., 44.);
+            c.rect(cover, self.color("Tile"));
             c.label(
-                Rect(row.0 + 14., row.1, 35., 58.),
-                &format!("{:02}", index + 1),
-                12.,
-                self.color("Faint"),
-            );
-            c.rect(Rect(row.0 + 47., row.1 + 7., 44., 44.), self.color("Tile"));
-            c.label(
-                Rect(row.0 + 63., row.1 + 8., 28., 40.),
+                Rect(cover.0 + 16., row.1 + 8., 28., 40.),
                 if active && self.play { "▶" } else { "♫" },
                 16.,
                 self.color("Accent"),
             );
-            c.cover(&t.artwork, Rect(row.0 + 47., row.1 + 7., 44., 44.));
+            c.track_cover(t, Some(cover));
+            let title_x = cover.right() + 15.;
+            let badge = if t.is_playlist && self.tab == "Artist" {
+                Some(if self.artists.section == 2 {
+                    "ALBUM"
+                } else {
+                    "PLAYLIST"
+                })
+            } else if t.local() {
+                Some(if t.link.to_ascii_lowercase().ends_with("mp3") {
+                    "MP3"
+                } else {
+                    "WAV"
+                })
+            } else {
+                None
+            };
+            let title_right = if let Some(label) = badge {
+                c.label(
+                    Rect(row.right() - 150., row.1, 98., 58.),
+                    label,
+                    12.,
+                    self.color("Quiet"),
+                );
+                row.right() - 174.
+            } else {
+                row.right() - 56.
+            };
+            let title_width = title_right - title_x;
             c.text(
-                Rect(row.0 + 106., row.1 + 5., r.2 - 280., 25.),
+                Rect(title_x, row.1 + 5., title_width, 25.),
                 &t.name,
                 "Segoe UI",
                 14.,
@@ -863,7 +963,7 @@ impl Player {
                 self.color("Text"),
                 0,
             );
-            let by = Rect(row.0 + 106., row.1 + 28., r.2 - 280., 22.);
+            let by = Rect(title_x, row.1 + 28., title_width, 22.);
             c.label(
                 by,
                 &t.artist,
@@ -873,26 +973,6 @@ impl Player {
                 } else {
                     self.color("Quiet")
                 },
-            );
-            c.label(
-                Rect(row.right() - 150., row.1, 98., 58.),
-                if t.is_playlist && self.tab == "Artist" {
-                    if self.artists.section == 2 {
-                        "ALBUM"
-                    } else {
-                        "PLAYLIST"
-                    }
-                } else if t.local() {
-                    if t.link.to_lowercase().ends_with("mp3") {
-                        "MP3"
-                    } else {
-                        "WAV"
-                    }
-                } else {
-                    "SoundCloud"
-                },
-                12.,
-                self.color("Quiet"),
             );
             hits.push((
                 Rect(row.0, row.1, row.2, row.3.min(r.bottom() - row.1)),
@@ -938,7 +1018,11 @@ impl Player {
                 }
             }
         }
-        c.pop()
+        c.pop();
+        // Visible rows claim both slots first. Nothing is queued for old scroll positions.
+        for (_, t) in rows.take(3) {
+            c.track_cover(t, None);
+        }
     }
     fn draw_lyrics(&self, c: &Canvas, hits: &mut Vec<(Rect, String)>) {
         let Some(data) = &self.lyrics.data else {
@@ -1050,11 +1134,11 @@ impl Player {
                 }
             };
             if bounds.2 > 0. {
-                c.cover(&t.artwork, bounds);
+                c.track_cover(t, Some(bounds));
             }
             if self.page() == "QueuePlaying" {
                 let b = d.bounds("QueuePlaying", "QueueConsole");
-                c.cover(&t.artwork, Rect(b.0 + 10., b.1 + 9., 60., 60.));
+                c.track_cover(t, Some(Rect(b.0 + 10., b.1 + 9., 60., 60.)));
                 self.queue_console(c, b, &t.artist, &t.name);
             }
         }
@@ -1066,11 +1150,19 @@ impl Player {
         {
             self.draw_rows(c, &mut hits)
         }
-        if self.tab == "Likes" && !self.filter.is_empty() && self.display_len() == 0 {
+        if self.likes_page() && self.display_len() == 0 {
             let r = self.row_area();
             c.label(
                 Rect(r.0 + 12., r.1 + 12., r.2 - 20., 32.),
-                "該当楽曲なし",
+                if self.syncing_likes() {
+                    "愛聴曲を読み込み中…"
+                } else if self.likes_stalled() {
+                    "同期が中断されました。続行で再試行"
+                } else if self.filter.trim().is_empty() {
+                    "愛聴曲なし"
+                } else {
+                    "該当楽曲なし"
+                },
                 14.,
                 self.color("Quiet"),
             );
@@ -1142,7 +1234,7 @@ impl Player {
             c.rect(tip, self.color("Panel"));
             c.text(
                 tip,
-                &timestamp(((x - r.0 - 8.) / (r.2 - 16.)).clamp(0., 1.) as f64 * self.length),
+                &timestamp(slider_fraction("SeekBar", r, self.mouse.0) as f64 * self.length),
                 "Geist Mono",
                 13.,
                 500,

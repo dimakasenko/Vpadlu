@@ -99,6 +99,7 @@ pub struct Artists {
     at: i64,
     scans: u32,
     known: usize,
+    replayed: usize,
     done: bool,
     script: String,
     history: Vec<History>,
@@ -120,6 +121,9 @@ impl Artists {
     }
 }
 impl Player {
+    pub(crate) fn catalog_closed(&self) -> bool {
+        self.artists.reader.target.is_empty() && self.library.target.is_empty()
+    }
     pub(super) fn find_artists(&mut self, q: &str) {
         let s = &mut self.artists;
         if q.is_empty() {
@@ -138,9 +142,9 @@ impl Player {
         s.known = 0;
         s.all = false;
         s.script = PEOPLE.replace("QUERY", &json!(q).to_string());
-        self.load_people(false);
+        self.load_people();
     }
-    fn load_people(&mut self, more: bool) {
+    fn load_people(&mut self) {
         let now = self.now();
         let s = &mut self.artists;
         let url = format!(
@@ -148,13 +152,11 @@ impl Player {
             web::encode(&s.query)
         );
         s.known = s.list.len();
+        s.replayed = 0;
         s.at = now + 450;
         s.scans = 0;
         s.loading = true;
-        if more && url == s.reader.target {
-            s.reader.visible(true);
-            s.reader.eval(web::SCROLL)
-        } else if self.offline
+        if self.offline
             || s.reader
                 .open(
                     self.hwnd,
@@ -169,7 +171,7 @@ impl Player {
     }
     pub fn people_more(&mut self) {
         if !self.artists.done && !self.artists.loading {
-            self.load_people(true)
+            self.load_people()
         }
     }
     pub(super) fn people_tick(&mut self, now: i64) {
@@ -178,20 +180,24 @@ impl Player {
         }
         let s = &mut self.artists;
         if !s.loading {
-            if now - s.at > 18000 && !s.reader.target.is_empty() {
-                s.reader.close()
-            }
             return;
         }
         for msg in s.reader.tick() {
             if msg == "WebView2 error" {
                 s.loading = false;
-                s.reader.visible(false);
+                s.reader.close();
                 break;
             }
             let Some(items) = msg.get("people") else {
                 continue;
             };
+            if let Some(page) = items.as_array()
+                && page.len() > s.replayed
+                && page.len() <= s.known
+            {
+                s.replayed = page.len();
+                s.scans = 0;
+            }
             let before = s.list.len();
             if let Ok(people) = serde_json::from_value::<Vec<Artist>>(items.clone()) {
                 for mut a in people {
@@ -213,7 +219,7 @@ impl Player {
                 || msg["empty"] == true
             {
                 s.loading = false;
-                s.reader.visible(false);
+                s.reader.close();
                 break;
             }
             if s.scans % 4 == 0 && s.known > 0 && s.list.len() <= s.known {
@@ -242,7 +248,12 @@ impl Player {
             return;
         }
         self.popup("");
-        self.station.prefetch = None;
+        self.library.close();
+        // Back to Likes always reads the current index, never this snapshot.
+        if self.likes_page() {
+            self.rows = Vec::new();
+            self.filter_keys = Vec::new();
+        }
         let s = &mut self.artists;
         if s.history.len() >= 8 {
             s.history.remove(0);
@@ -353,7 +364,9 @@ impl Player {
         if self.tab == "Queue" || self.tab == "Wave" && self.station.active {
             self.rows = self.queue.clone()
         }
-        if h.loading && !self.route.is_empty() {
+        if self.likes_page() {
+            self.show_likes();
+        } else if h.loading && !self.route.is_empty() {
             self.navigate()
         }
         if self.tab == "Search"
@@ -361,7 +374,7 @@ impl Player {
             && !self.artists.query.is_empty()
             && !self.offline
         {
-            self.load_people(false)
+            self.load_people()
         }
         self.refilter();
     }
@@ -382,11 +395,13 @@ impl Player {
             }
             return Value::Null;
         }
+        // The header can already be cached while a new WebView is still
+        // fetching albums. Only an explicit empty state may end the wait
+        // before the regular catalog timeout.
         if msg["ready"] == true
             && self.scans >= 12
             && msg["items"].as_array().is_some_and(|v| v.is_empty())
-            && (msg["empty"] == true
-                || self.scans >= 22 && !self.artists.profile.followers.is_empty())
+            && msg["empty"] == true
         {
             self.loading = false;
             self.exhausted = true;

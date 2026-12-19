@@ -1,5 +1,8 @@
 pub mod artists;
 mod catalog;
+mod likes;
+#[cfg(test)]
+mod lyric_tests;
 mod wave;
 use crate::{
     audio::{Audio, Control, Event, Params},
@@ -13,7 +16,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::mpsc::Receiver,
+    sync::{Arc, mpsc::Receiver},
     time::Instant,
 };
 use vpadlu_core as core;
@@ -39,9 +42,12 @@ pub const THEMES: [&str; 3] = ["EvaOriginal", "Modern", "Mono"];
 pub const EDGES: [i32; 17] = [
     24, 48, 72, 100, 145, 200, 290, 415, 600, 860, 1250, 1800, 2660, 4000, 6200, 9600, 16500,
 ];
-#[derive(Clone, Default, Deserialize, Serialize, Debug)]
+// Rows, playback queues, history and background checkpoints share metadata.
+// Detach just one entry if the widget supplies more accurate metadata.
+pub type Song = Arc<Track>;
+#[derive(Clone, Default, Deserialize, Serialize, Debug, PartialEq, Eq)]
 #[serde(default, rename_all = "PascalCase")]
-pub struct Song {
+pub struct Track {
     pub name: String,
     pub artist: String,
     pub link: String,
@@ -49,8 +55,8 @@ pub struct Song {
     pub is_playlist: bool,
     pub is_liked: bool,
 }
-impl Song {
-    pub fn file(path: PathBuf) -> Option<Self> {
+impl Track {
+    pub fn file(path: PathBuf) -> Option<Song> {
         if !path.is_absolute()
             || !matches!(
                 path.extension()?.to_str()?.to_lowercase().as_str(),
@@ -59,7 +65,7 @@ impl Song {
         {
             return None;
         }
-        Some(Self {
+        Some(Arc::new(Self {
             name: path.file_stem()?.to_string_lossy().into_owned(),
             artist: path
                 .parent()?
@@ -69,7 +75,7 @@ impl Song {
                 .into_owned(),
             link: path.to_string_lossy().into_owned(),
             ..Default::default()
-        })
+        }))
     }
     pub fn local(&self) -> bool {
         !self.link.starts_with("https://soundcloud.com/")
@@ -190,7 +196,7 @@ impl Profile {
         )
         .unwrap_or_default()
         .into_iter()
-        .filter_map(Song::file)
+        .filter_map(Track::file)
         .collect();
         Self {
             root,
@@ -248,6 +254,18 @@ impl Profile {
     }
 }
 
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+enum LyricStage {
+    #[default]
+    Idle,
+    Lookup,
+    AwaitPanel,
+    Search,
+    Page,
+    Fallback,
+    Done,
+}
+
 #[derive(Default)]
 pub struct Lyrics {
     pub data: Option<core::Lyrics>,
@@ -259,11 +277,10 @@ pub struct Lyrics {
     pub matched: bool,
     job: Option<Receiver<Option<String>>>,
     browser: Browser,
-    stage: u8,
-    attempts: u32,
+    stage: LyricStage,
     at: i64,
-    plain: Option<String>,
-    retried: bool,
+    deadline: i64,
+    prefetch_at: i64,
 }
 pub struct Player {
     pub hwnd: HWND,
@@ -329,6 +346,7 @@ pub struct Player {
     pub fx_active: bool,
     pub offline: bool,
     station: wave::Station,
+    likes: likes::Likes,
     audio: Option<Audio>,
     last_level: f64,
     analyzer: Option<core::Analyzer>,
@@ -336,12 +354,13 @@ pub struct Player {
     widget: Browser,
     library: Browser,
     like: Browser,
-    like_task: Option<(String, bool, bool)>,
+    like_task: Option<(Song, bool, bool)>,
     like_at: i64,
     search_script: String,
     next_scan: i64,
     scans: u32,
     stable_scans: u32,
+    replayed: usize,
     revision: u32,
     weather_task: Option<Receiver<[String; 4]>>,
     weather_at: i64,
@@ -423,6 +442,7 @@ impl Player {
             fx_active: false,
             offline,
             station: wave::Station::default(),
+            likes: Default::default(),
             audio: None,
             last_level,
             analyzer: None,
@@ -436,6 +456,7 @@ impl Player {
             next_scan: 0,
             scans: 0,
             stable_scans: 0,
+            replayed: 0,
             revision: 0,
             weather_task: None,
             weather_at: 0,
@@ -451,7 +472,7 @@ impl Player {
         self.index.and_then(|i| self.queue.get(i))
     }
     pub fn local(&self) -> bool {
-        self.song().is_some_and(Song::local)
+        self.song().is_some_and(|s| s.local())
     }
     pub fn say(&mut self, s: impl Into<String>) {
         self.notice = s.into();
@@ -550,7 +571,7 @@ impl Player {
             if !path.is_file() {
                 continue;
             }
-            if let Some(track) = Song::file(path) {
+            if let Some(track) = Track::file(path) {
                 let key = track.link.to_lowercase();
                 let index = self
                     .settings
@@ -627,13 +648,17 @@ impl Player {
         self.ready = false;
         self.fx_active = false;
         self.meter = core::Meter::default();
-        self.lyrics = Lyrics::default();
+        // Dropping the previous receiver and browser isolates late answers.
+        self.lyrics = Lyrics {
+            prefetch_at: self.now() + 4000,
+            ..Default::default()
+        };
         self.shows_next = false;
         let _ = unsafe {
             SetWindowTextW(self.hwnd, &HSTRING::from(format!("{} — 面倒", track.name)))
         };
         if track.local() {
-            self.audio = Some(Audio::start(PathBuf::from(track.link), self.params()));
+            self.audio = Some(Audio::start(PathBuf::from(&track.link), self.params()));
         } else {
             let url = format!(
                 "https://{}/index.html#{}",
@@ -763,10 +788,11 @@ impl Player {
         if self.popup == "Eq" {
             self.save()
         }
-        if self.popup == "Lyrics" {
+        if self.popup == "Lyrics"
+            && matches!(self.lyrics.stage, LyricStage::Search | LyricStage::Page)
+        {
             self.lyrics.browser.close();
-            self.lyrics.job = None;
-            self.lyrics.stage = 0;
+            self.lyrics.stage = LyricStage::AwaitPanel;
         }
         if self.popup == key {
             self.popup.clear()
@@ -778,7 +804,12 @@ impl Player {
             self.mono = format!("#{:06X}", self.settings.mono & 0xffffff);
         }
         if self.popup == "Lyrics" {
-            self.begin_lyrics()
+            if self.lyrics.stage == LyricStage::Done && self.lyrics.data.is_none() {
+                self.lyrics = Lyrics::default();
+            }
+            self.lyrics.scroll = 0;
+            self.lyrics.manual = 0;
+            self.lyric_tick(self.now());
         }
     }
     pub fn escape(&mut self) {
@@ -813,7 +844,9 @@ impl Player {
     }
     pub fn tab(&mut self, tab: &str) {
         self.artists.leave(tab);
-        self.station.prefetch = None;
+        if self.library.target != "about:blank" {
+            self.library.close();
+        }
         self.expanded = None;
         if self.tab == "Wave" && self.station.started_mix.is_none() && tab != "Wave" {
             self.stop_station()
@@ -839,6 +872,7 @@ impl Player {
         }
         match tab {
             "Files" => self.rows = self.settings.files.clone(),
+            "Likes" if !self.settings.account.is_empty() => self.show_likes(),
             "Queue" => self.rows = self.queue.clone(),
             "Search" => {
                 self.focus = "Query".into();
@@ -848,6 +882,14 @@ impl Player {
             "Wave" if self.station.active => {
                 self.rows = self.queue.clone();
                 self.loading = self.station.waiting;
+            }
+            "Wave" if !self.settings.account.is_empty() => {
+                self.rows = self.wave_likes();
+                if self.rows.is_empty() {
+                    self.catalog(&format!("/{}/likes", self.settings.account), "likes");
+                } else {
+                    self.wave();
+                }
             }
             _ => {
                 let account = &self.settings.account;
@@ -872,6 +914,7 @@ impl Player {
         let query = self.query.clone();
         let q = query.trim();
         if q.is_empty() {
+            self.library.close();
             self.find_artists(q);
             self.loading = false;
             self.route.clear();
@@ -893,12 +936,12 @@ impl Player {
             self.stop_station();
             self.queue_route.clear();
             self.query.clear();
-            self.queue = vec![Song {
+            self.queue = vec![Arc::new(Track {
                 name: route.split('/').nth(1).unwrap_or("").into(),
                 artist: route.split('/').next().unwrap_or("").into(),
                 link: q.to_string(),
                 ..Default::default()
-            }];
+            })];
             self.start_song(0);
             self.tab("Home");
             return;
@@ -909,8 +952,8 @@ impl Player {
     pub fn profile(&mut self) {
         if let Some(name) = handle(&self.account) {
             self.stop_station();
-            self.station.warm.clear();
             self.cache.clear();
+            self.reset_likes(false);
             self.settings.account = name;
             self.save();
             self.tab(&self.tab.clone())
@@ -924,8 +967,7 @@ impl Player {
         self.queue_route.clear();
         self.remember(false, false);
         self.stop_station();
-        self.like.close();
-        self.like_task = None;
+        self.reset_likes(true);
         self.cache.clear();
         self.station = wave::Station::default();
         self.loading = false;
@@ -944,6 +986,7 @@ impl Player {
         }
     }
     pub fn sign_in(&mut self) {
+        self.reset_likes(false);
         self.login = true;
         self.connecting = false;
         self.loading = false;
@@ -970,21 +1013,22 @@ impl Player {
             )
             .is_ok()
         {
-            self.like_task = Some((url, !track.is_liked, false));
+            let want = !track.is_liked;
+            self.like_task = Some((track, want, false));
             self.like_at = self.now();
             self.last_like_poll = self.like_at;
         }
     }
 }
 impl Player {
-    fn begin_lyrics(&mut self) {
-        self.lyrics = Lyrics::default();
+    fn begin_lyrics(&mut self, now: i64) {
         let Some(song) = self.song().cloned() else {
             self.lyrics.hint = "楽曲選択".into();
             return;
         };
         if let Some(data) = self.lyric_cache.get(&song.link) {
             self.lyrics.data = core::parse(data);
+            self.lyrics.hint.clear();
             return;
         }
         if song.local()
@@ -993,6 +1037,7 @@ impl Player {
         {
             self.lyrics.data = Some(data);
             self.lyrics.source = "LRC".into();
+            self.lyrics.hint.clear();
             return;
         }
         self.lyrics.hint = "歌詞を検索中…".into();
@@ -1004,18 +1049,19 @@ impl Player {
         self.lyrics.source = "LRCLIB".into();
         if self.offline {
             self.lyrics.hint = "歌詞が見つかりません".into();
-            self.lyrics.stage = 5;
+            self.lyrics.stage = LyricStage::Done;
             return;
         }
         let (a, t) = song.names();
         let seconds = self.length;
         self.lyrics.job = Some(net::job(move || net::lrclib(&a, &t, seconds)));
-        self.lyrics.stage = 1;
+        self.lyrics.stage = LyricStage::Lookup;
+        self.lyrics.deadline = now + 2500;
     }
     fn finish_lyrics(&mut self, value: Option<String>) {
         self.lyrics.browser.close();
         self.lyrics.job = None;
-        self.lyrics.stage = 5;
+        self.lyrics.stage = LyricStage::Done;
         if let Some(data) = value
             && let Some(lines) = core::parse(&data)
         {
@@ -1035,14 +1081,11 @@ impl Player {
     }
     fn fallback(&mut self) {
         self.lyrics.browser.close();
-        if let Some(plain) = self.lyrics.plain.take() {
-            self.finish_lyrics(Some(plain));
-            return;
-        }
-        if let Some((a, t)) = self.song().map(Song::names)
+        if let Some((a, t)) = self.song().map(|s| s.names())
             && !a.is_empty()
         {
-            self.lyrics.stage = 4;
+            self.lyrics.stage = LyricStage::Fallback;
+            self.lyrics.deadline = self.now() + 6000;
             self.lyrics.source = "lyrics.ovh".into();
             self.lyrics.job = Some(net::job(move || net::ovh(&a, &t)));
         } else {
@@ -1050,26 +1093,59 @@ impl Player {
         }
     }
     fn lyric_tick(&mut self, now: i64) {
-        if self.popup != "Lyrics" || self.lyrics.data.is_some() {
+        use LyricStage::*;
+        let panel = self.popup == "Lyrics";
+        if self.lyrics.data.is_some() || self.lyrics.stage == Done {
             return;
         }
-        if self.lyrics.stage == 0 && self.ready {
-            self.begin_lyrics();
-            return;
-        }
-        if let Some(answer) = self.lyrics.job.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.lyrics.job = None;
-            if self.lyrics.stage == 4
-                || answer
-                    .as_ref()
-                    .and_then(|s| core::parse(s))
-                    .is_some_and(|l| l.lines.iter().any(|a| a.at >= 0))
+        if self.lyrics.stage == Idle {
+            if panel
+                || (!self.offline
+                    && self.play
+                    && self.ready
+                    && self.elapsed >= 4.
+                    && now >= self.lyrics.prefetch_at
+                    && self.song().is_some())
             {
-                self.finish_lyrics(answer);
-                return;
+                self.begin_lyrics(now);
             }
-            self.lyrics.plain = answer;
-            let Some((a, t)) = self.song().map(Song::names) else {
+            return;
+        }
+        // Only the small HTTP lookup runs speculatively. Keep its receiver
+        // while opening Genius so a late valid result can still win.
+        if let Some(job) = &self.lyrics.job {
+            let result = match job.try_recv() {
+                Ok(value) => Some(value),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+                Err(_) => None,
+            };
+            if let Some(answer) = result {
+                self.lyrics.job = None;
+                if self.lyrics.stage == Fallback
+                    || answer.as_deref().is_some_and(|s| core::parse(s).is_some())
+                {
+                    self.finish_lyrics(answer);
+                    return;
+                }
+                if self.lyrics.stage == Lookup {
+                    self.lyrics.stage = AwaitPanel;
+                }
+            }
+        }
+        if self.lyrics.stage == Fallback {
+            if now >= self.lyrics.deadline {
+                self.finish_lyrics(None);
+            }
+            return;
+        }
+        if !panel {
+            return;
+        }
+        if self.lyrics.stage == Lookup && now < self.lyrics.deadline {
+            return;
+        }
+        if matches!(self.lyrics.stage, Lookup | AwaitPanel) {
+            let Some((a, t)) = self.song().map(|s| s.names()) else {
                 return;
             };
             let url = format!(
@@ -1086,66 +1162,51 @@ impl Player {
                 self.fallback();
                 return;
             }
-            self.lyrics.stage = 2;
+            self.lyrics.stage = Search;
             self.lyrics.at = now;
-            self.lyrics.attempts = 0;
-        }
-        if !(2..=3).contains(&self.lyrics.stage) {
-            return;
+            self.lyrics.deadline = now + 12000;
         }
         for v in self.lyrics.browser.tick() {
             if v.is_null() {
                 continue;
             }
-            if self.lyrics.stage == 2 {
-                let Some((a, t)) = self.song().map(Song::names) else {
+            if self.lyrics.stage == Search {
+                let Some((a, t)) = self.song().map(|s| s.names()) else {
                     return;
                 };
                 self.lyrics.candidates = v.as_array().map_or(0, Vec::len);
-                if let Some(url) = v.as_array().and_then(|list| net::genius(&a, &t, list)) {
+                if let Some(url) = v.as_array().and_then(|list| net::genius(&a, &t, list))
+                    && self
+                        .lyrics
+                        .browser
+                        .open(self.hwnd, &self.settings.root.join("Genius"), url, false)
+                        .is_ok()
+                {
                     self.lyrics.matched = true;
-                    let _ = self.lyrics.browser.open(
-                        self.hwnd,
-                        &self.settings.root.join("Genius"),
-                        url,
-                        false,
-                    );
-                    self.lyrics.stage = 3;
-                    self.lyrics.retried = false;
-                    self.lyrics.attempts = 0;
+                    self.lyrics.stage = Page;
+                    self.lyrics.deadline = now + 8000;
+                    self.lyrics.at = now + 100;
                 } else {
-                    self.fallback()
+                    self.fallback();
                 }
                 return;
-            } else if let Some(s) = v.as_str() {
+            }
+            if let Some(s) = v.as_str() {
                 if s.is_empty() || s == "WebView2 error" {
-                    self.fallback()
+                    self.fallback();
                 } else {
                     self.lyrics.source = "Genius".into();
-                    self.finish_lyrics(Some(s.to_string()))
+                    self.finish_lyrics(Some(s.to_owned()));
                 }
                 return;
             }
         }
-        if now >= self.lyrics.at {
-            if self.lyrics.attempts >= 60 && !self.lyrics.retried {
-                self.lyrics.retried = true;
-                self.lyrics.attempts = 0;
-                let url = self.lyrics.browser.target.clone();
-                let _ = self.lyrics.browser.open(
-                    self.hwnd,
-                    &self.settings.root.join("Genius"),
-                    url,
-                    false,
-                );
-            }
-            if self.lyrics.attempts >= 72 {
-                self.fallback();
-                return;
-            }
-            self.lyrics.attempts += 1;
-            self.lyrics.at = now + 250;
-            self.lyrics.browser.eval(if self.lyrics.stage == 2 {
+        // Bound each navigation by elapsed wall time, even at background tick rates.
+        if now >= self.lyrics.deadline {
+            self.fallback();
+        } else if now >= self.lyrics.at {
+            self.lyrics.at = now + 200;
+            self.lyrics.browser.eval(if self.lyrics.stage == Search {
                 web::CARDS
             } else {
                 web::LINES
@@ -1154,30 +1215,35 @@ impl Player {
     }
     fn library_tick(&mut self, now: i64) {
         self.catalog_tick(now);
-        if let Some((link, want, sent)) = self.like_task.clone() {
+        if let Some((track, want, sent)) = self.like_task.clone() {
+            let link = &track.link;
             for value in self.like.tick() {
                 match net::text(&value) {
                     "login" => {
                         self.say("音楽庫から SoundCloud にログインしてください");
                         self.like_task = None;
                     }
-                    "sent" => self.like_task = Some((link.clone(), want, true)),
+                    "sent" => self.like_task = Some((track.clone(), want, true)),
                     s if s == if want { "liked" } else { "clear" } => {
+                        let mut updated = track.clone();
+                        Arc::make_mut(&mut updated).is_liked = want;
                         for t in self
                             .rows
                             .iter_mut()
                             .chain(self.queue.iter_mut())
-                            .filter(|t| t.link == link)
+                            .filter(|t| &t.link == link)
                         {
-                            t.is_liked = want;
+                            if *t == track {
+                                *t = updated.clone();
+                            } else if t.is_liked != want {
+                                // Playback may have supplied more recent metadata.
+                                Arc::make_mut(t).is_liked = want;
+                            }
                         }
                         self.cache.clear();
-                        if self.tab == "Likes" && !want {
-                            self.rows.retain(|t| t.link != link);
-                            self.refilter();
-                            self.scroll = self.scroll.min(self.display_len().saturating_sub(1));
-                        }
+                        self.update_like(updated, want);
                         self.like_task = None;
+                        break;
                     }
                     _ => {}
                 }
@@ -1224,8 +1290,8 @@ impl Player {
             self.weather_task = Some(net::job(net::weather));
         }
         self.people_tick(now);
-        self.warm_collections(now, visible);
         self.library_tick(now);
+        self.likes_tick(now);
         self.sync_artist_queue();
         self.station_tick(now);
         self.lyric_tick(now);
@@ -1335,16 +1401,19 @@ impl Player {
                     if let Some(i) = self.index
                         && let Some(t) = self.queue.get_mut(i)
                     {
-                        if !net::text(&arg[0]).is_empty() {
-                            t.name = net::text(&arg[0]).into()
+                        let name = net::text(&arg[0]);
+                        let artist = net::text(&arg[1]);
+                        if !name.is_empty() && t.name != name {
+                            Arc::make_mut(t).name = name.into()
                         }
-                        if !net::text(&arg[1]).is_empty() {
-                            t.artist = net::text(&arg[1]).into()
+                        if !artist.is_empty() && t.artist != artist {
+                            Arc::make_mut(t).artist = artist.into()
                         }
                         if let Some(url) = arg.get(2).and_then(|v| v.as_str())
+                            && t.artwork != url
                             && crate::covers::validate(url).is_some()
                         {
-                            t.artwork = url.into()
+                            Arc::make_mut(t).artwork = url.into()
                         }
                     }
                 }

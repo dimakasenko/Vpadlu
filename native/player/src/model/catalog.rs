@@ -45,9 +45,13 @@ pub(super) fn merge(items: &mut Vec<Song>, rows: Vec<Song>) {
         }
         if let Some(&idx) = map.get(&song.link) {
             if song.artwork.is_empty() {
-                song.artwork.clone_from(&items[idx].artwork)
+                Arc::make_mut(&mut song)
+                    .artwork
+                    .clone_from(&items[idx].artwork)
             }
-            items[idx] = song;
+            if items[idx] != song {
+                items[idx] = song;
+            }
         } else {
             map.insert(song.link.clone(), items.len());
             items.push(song);
@@ -68,13 +72,14 @@ impl Player {
             return;
         }
         let needle = fold(&self.filter);
-        if self.filter_keys.len() != self.rows.len() {
-            self.filter_keys = self
-                .rows
+        // Pages append to the current list. Reuse keys for earlier pages;
+        // replacements and removals invalidate the keys in refilter().
+        self.filter_keys.truncate(self.rows.len());
+        self.filter_keys.extend(
+            self.rows[self.filter_keys.len()..]
                 .iter()
-                .map(|t| fold(&format!("{} {}", t.artist, t.name)))
-                .collect();
-        }
+                .map(|t| fold(&format!("{} {}", t.artist, t.name))),
+        );
         let words: Vec<_> = needle.split_whitespace().collect();
         if words.is_empty() {
             return;
@@ -147,6 +152,10 @@ impl Player {
         self.scroll = offset.min(self.rows.len().saturating_sub(1));
     }
     pub fn reload(&mut self) {
+        if self.likes_page() {
+            self.refresh_likes();
+            return;
+        }
         self.cache.remove(&self.route);
         if self.tab == "Wave" {
             self.stop_station()
@@ -158,6 +167,7 @@ impl Player {
         }
     }
     pub(super) fn catalog(&mut self, route: &str, mode: &str) {
+        self.library.close();
         self.scroll = 0;
         self.scans = 0;
         self.route = route.to_owned();
@@ -181,6 +191,7 @@ impl Player {
     }
     pub(super) fn navigate(&mut self) {
         self.loading = true;
+        self.replayed = 0;
         self.stable_scans = 0;
         self.next_scan = self.now() + 120;
         self.scans = 0;
@@ -195,6 +206,12 @@ impl Player {
         }
     }
     pub fn more(&mut self) {
+        if self.likes_page() {
+            if self.likes_stalled() {
+                self.refresh_likes()
+            }
+            return;
+        }
         if self.loading
             || self.route.is_empty()
             || self.login
@@ -206,18 +223,12 @@ impl Player {
         self.stable_scans = 0;
         self.pages = self.rows.len();
         self.exhausted = false;
-        if self.library.target != format!("https://soundcloud.com{}", self.route) {
-            self.navigate();
-            return;
-        }
-        self.library.visible(true);
-        self.library.eval(web::SCROLL);
-        self.scans = 0;
-        self.loading = true;
-        self.next_scan = self.now() + 600;
+        // The old document was released after the previous page. Reopen
+        // and scroll past the known prefix while keeping the rows visible.
+        self.navigate();
     }
     fn completed(&mut self) {
-        self.library.visible(false);
+        self.library.close();
         self.loading = false;
         self.exhausted = self.rows.len() <= self.pages;
         if self.tab == "Wave" && self.rows.is_empty() {
@@ -256,9 +267,6 @@ impl Player {
     }
     pub(super) fn catalog_tick(&mut self, now: i64) {
         for msg in self.library.tick() {
-            if self.preloaded(&msg) {
-                continue;
-            }
             if msg == "cleared" || msg == "clear failed" {
                 self.library.close();
                 self.say(if msg == "cleared" {
@@ -278,6 +286,7 @@ impl Player {
             if self.login {
                 self.place_login();
                 if let Some(user) = msg.as_str().and_then(handle) {
+                    self.reset_likes(false);
                     self.settings.account = user.clone();
                     self.account = user;
                     self.cache.clear();
@@ -291,6 +300,13 @@ impl Player {
             {
                 let before = self.rows.len();
                 let count = rows.len();
+                // Reopening a deep list can take many scrolls. Time out only
+                // when the document stops recovering the known prefix.
+                if self.pages > 0 && count > self.replayed && count <= self.pages {
+                    self.replayed = count;
+                    self.scans = 0;
+                    self.stable_scans = 0;
+                }
                 merge(&mut self.rows, rows);
                 self.refilter();
                 // SoundCloud first exposes a short album preview. A bottom scroll
@@ -359,12 +375,14 @@ impl Player {
                 self.library.eval(&self.search_script)
             }
         }
+        // Empty artist pages, cancelled navigation and failed loads may
+        // finish without completed(). Let the asynchronous sign-out finish.
         if !self.loading
             && !self.login
-            && now > self.next_scan + 60000
+            && self.library.target != "about:blank"
             && !self.library.target.is_empty()
         {
-            self.library.close()
+            self.library.close();
         }
     }
 }

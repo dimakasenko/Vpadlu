@@ -271,7 +271,8 @@ fn run() -> Result<()> {
     let test = args.iter().any(|a| a == "--check");
     let artists = args.iter().any(|a| a == "--check-artists");
     let collection = args.iter().any(|a| a == "--check-collection");
-    let online = artists || collection || args.iter().any(|a| a == "--check-online");
+    let likes = args.iter().any(|a| a == "--check-likes");
+    let online = likes || artists || collection || args.iter().any(|a| a == "--check-online");
     let mut artist_check = ui_check::ArtistCheck::new();
     let genius = args.iter().any(|a| a == "--genius");
     let root = if test || online {
@@ -359,6 +360,9 @@ fn run() -> Result<()> {
         )?;
         let mut canvas = Canvas::new(hwnd, w as u32, h as u32)?;
         let mut p = Player::new(hwnd, profile, w as u32, h as u32, test && !genius);
+        if !p.offline {
+            canvas.covers.get_mut().enable(&p.settings.root);
+        }
         p.resize(w as u32, h as u32, GetDpiForWindow(hwnd) as f32 / 96.);
         let keys = [0xc0, 0x31, 0x32, 0x33, 0x34];
         if !test && !online {
@@ -388,7 +392,7 @@ fn run() -> Result<()> {
         if !paths.is_empty() {
             p.add(paths)
         }
-        if collection {
+        if collection || likes {
             p.tab("Likes");
             p.account = "forss".into();
             p.profile();
@@ -413,6 +417,7 @@ fn run() -> Result<()> {
         let mut last_volume = 0;
         let mut last_frame = -1000;
         let mut verified = 0;
+        let mut collection_likes = std::collections::HashSet::new();
         let mut smtc = if !test && !online || args.iter().any(|a| a == "--check-media") {
             media::Media::new(hwnd).ok()
         } else {
@@ -609,21 +614,29 @@ fn run() -> Result<()> {
                         quit = true;
                     }
                 }
-                if collection {
-                    if p.tab == "Likes" && !p.loading {
+                if likes {
+                    if verified == 0 && !p.rows.is_empty() {
                         verified = p.rows.len();
+                        p.action("LikesQuery");
+                        p.type_text("vpadlu-not-in-first-page");
+                    }
+                    if p.now() > 90000 || !p.syncing_likes() {
+                        ui_check::check_likes(&mut p, verified)?;
+                        quit = true;
+                    }
+                } else if collection {
+                    if p.tab == "Likes" && (!p.rows.is_empty() || p.likes_stalled()) {
+                        verified = p.rows.len();
+                        collection_likes.extend(p.rows.iter().map(|t| t.link.clone()));
                         p.tab("Wave");
                     }
                     if p.now() > 73000
                         || p.tab == "Wave" && !p.loading && p.ready && p.elapsed > 0.3
                     {
-                        let likes = p.cache.get("/forss/likes").map(|v| &v.1);
                         let fresh = p
                             .queue
                             .iter()
-                            .filter(|s| {
-                                likes.is_none_or(|rows| !rows.iter().any(|t| t.link == s.link))
-                            })
+                            .filter(|s| !collection_likes.contains(&s.link))
                             .count();
                         std::fs::write(
                             "collection.log",
@@ -696,7 +709,10 @@ fn run() -> Result<()> {
                     (44. * p.height as f32 / p.design.h) as i32,
                 ));
                 if p.render(&canvas).is_err() {
-                    canvas = Canvas::new(hwnd, p.width, p.height)?;
+                    let mut replacement = Canvas::new(hwnd, p.width, p.height)?;
+                    canvas.covers.get_mut().reset_target();
+                    replacement.covers = std::mem::take(&mut canvas.covers);
+                    canvas = replacement;
                 }
                 last_frame = p.now()
             }
@@ -707,6 +723,7 @@ fn run() -> Result<()> {
         }
         let _ = KillTimer(Some(hwnd), 1);
         p.remember(false, false);
+        p.flush_likes();
         p.save();
         drop(smtc);
         drop(p);
@@ -730,6 +747,7 @@ fn main() {
             a == "--check"
                 || a == "--check-online"
                 || a == "--check-artists"
+                || a == "--check-likes"
                 || a == "--check-collection"
                 || a == "--check-ui"
         }) {

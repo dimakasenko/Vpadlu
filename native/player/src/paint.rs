@@ -431,7 +431,14 @@ impl Canvas {
         &self.brush
     }
     pub fn cover(&self, url: &str, r: Rect) -> bool {
-        self.covers.borrow_mut().show(&self.rt, url, r)
+        self.covers.borrow_mut().show(&self.rt, url, "", Some(r))
+    }
+    pub fn track_cover(&self, t: &crate::model::Track, r: Option<Rect>) {
+        if !t.local() {
+            self.covers
+                .borrow_mut()
+                .show(&self.rt, &t.artwork, &t.link, r);
+        }
     }
     pub fn clip(&self, r: Rect) {
         unsafe {

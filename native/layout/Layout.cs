@@ -170,6 +170,14 @@ static class Layout
             // Only the dashboard owns a clock in the native player. Remove the
             // compact host before measuring so the header reclaims its column.
             ((Panel)w.MonitorSpace.Parent).Children.Remove(w.MonitorSpace);
+            // The native lists start with cover art, without a row number column.
+            var dock=(DockPanel)w.Rows.Parent;
+            var header=(Grid)dock.Children.OfType<Border>().First().Child;
+            foreach (var label in header.Children.OfType<TextBlock>()) {
+                if (label.Text=="番号") label.Visibility=Visibility.Collapsed;
+                else label.Margin=new Thickness(69,0,0,0);
+            }
+            header.Children.OfType<System.Windows.Shapes.Rectangle>().First().Margin=new Thickness(11,0,0,0);
             w.Show();
             await w.ShowTab("Home");
             await Task.Delay(450);

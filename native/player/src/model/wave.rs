@@ -28,10 +28,8 @@ pub(super) struct Station {
     current: Option<(Song, PathBuf)>,
     listened: i64,
     last: i64,
-    pub(super) prefetch: Option<(String, String, i64)>,
-    pub(super) warm: HashSet<String>,
 }
-fn valid(t: &Song) -> bool {
+fn valid(t: &Track) -> bool {
     !t.is_playlist
         && t.link
             .strip_prefix("https://soundcloud.com/")
@@ -44,9 +42,9 @@ fn read(path: &Path) -> Vec<Listen> {
     let mut list = serde_json::from_slice::<Vec<Listen>>(&fs::read(path).unwrap_or_default())
         .unwrap_or_default();
     list.retain(|t| {
-        valid(&Song {
+        valid(&Track {
             link: t.link.clone(),
-            ..Song::default()
+            ..Track::default()
         })
     });
     list.truncate(500);
@@ -82,9 +80,9 @@ impl Player {
             list.insert(
                 0,
                 Listen {
-                    link: track.link,
-                    artist: track.artist,
-                    name: track.name,
+                    link: track.link.clone(),
+                    artist: track.artist.clone(),
+                    name: track.name.clone(),
                     rating,
                 },
             );
@@ -328,73 +326,6 @@ impl Player {
         } else if now >= self.station.next {
             self.station.next = now + 400;
             self.station.reader.eval(&self.station.script)
-        }
-    }
-    pub(super) fn warm_collections(&mut self, now: i64, visible: bool) {
-        if self.offline
-            || !visible
-            || self.login
-            || self.loading
-            || self.connecting
-            || self.settings.account.is_empty()
-            || self.tab != "Home"
-            || now < 2000
-        {
-            self.station.prefetch = None;
-            return;
-        }
-        if self.station.prefetch.is_none() {
-            let account = &self.settings.account;
-            for (route, mode) in [
-                (format!("/{account}/likes"), "likes"),
-                (
-                    format!("/discover/sets/new-for-you%3A%3A{account}"),
-                    "detail",
-                ),
-                (format!("/discover/sets/weekly%3A%3A{account}"), "detail"),
-            ] {
-                if self.cache.contains_key(&route) || !self.station.warm.insert(route.clone()) {
-                    continue;
-                }
-                let js = catalog::script(&route, mode);
-                if self
-                    .library
-                    .open(
-                        self.hwnd,
-                        &self.settings.root.join("Cloud/Site"),
-                        format!("https://soundcloud.com{route}"),
-                        false,
-                    )
-                    .is_ok()
-                {
-                    self.station.prefetch = Some((route, js, now));
-                    self.next_scan = now + 400;
-                }
-                break;
-            }
-        }
-        if let Some((_, js, at)) = &self.station.prefetch {
-            if now - *at > 16000 {
-                self.station.prefetch = None
-            } else if now >= self.next_scan {
-                self.library.eval(js);
-                self.next_scan = now + 400
-            }
-        }
-    }
-    pub(super) fn preloaded(&mut self, msg: &Value) -> bool {
-        if let Some((route, _, _)) = &self.station.prefetch {
-            if let Ok(rows) = serde_json::from_value::<Vec<Song>>(msg.clone())
-                && !rows.is_empty()
-            {
-                let mut data = vec![];
-                catalog::merge(&mut data, rows);
-                self.cache.insert(route.clone(), (self.now(), data, 0));
-                self.station.prefetch = None;
-            }
-            true
-        } else {
-            false
         }
     }
 }

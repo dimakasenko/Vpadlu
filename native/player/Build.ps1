@@ -26,6 +26,9 @@ try {
         }
         if (!$bin -or !(Test-Path "$bin/llvm-dlltool.exe")) {throw 'Set VPADLU_LLVM to the bin folder of LLVM-MinGW x64.'}
         $env:VPADLU_LLVM = $bin
+        # Compile the bundled SQLite amalgamation with the same x64 toolchain.
+        $env:CC_x86_64_pc_windows_gnu = "$bin\x86_64-w64-mingw32-clang.exe"
+        $env:AR_x86_64_pc_windows_gnu = "$bin\llvm-ar.exe"
         $env:RUSTFLAGS = "-C dlltool=$bin\dlltool.exe"
         # Link this executable with LLD. Mixing GNU ld and llvm-dlltool
         # on this toolchain can produce a broken Windows import table.
@@ -40,7 +43,7 @@ try {
     Copy-Item 'src/Fonts/*' "$out/Fonts" -Force
     Copy-Item 'src/Rust.LICENSE.txt','src/WebView2.LICENSE.txt','src/WebView2.NOTICE.txt' $out -Force
     if ($target.EndsWith('-gnu')) {
-        $metadata = cargo metadata --format-version 1 --manifest-path $manifest --locked --offline | ConvertFrom-Json
+        $metadata = cargo metadata --format-version 1 --manifest-path $manifest --locked --offline --filter-platform $target | ConvertFrom-Json
         $package = $metadata.packages | Where-Object name -eq 'webview2-com-sys' | Select-Object -First 1
         $loader = Join-Path (Split-Path $package.manifest_path) 'x64/WebView2Loader.dll'
         Copy-Item -LiteralPath $loader -Destination $out -Force

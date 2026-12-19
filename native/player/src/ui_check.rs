@@ -1,6 +1,6 @@
 //! Headless render pass. Uses the same scene traversal and hit testing as the live window.
 use crate::{
-    model::{Player, Profile, Song},
+    model::{Player, Profile, Song, Track},
     paint::{Canvas, Design},
 };
 use std::io::Write;
@@ -29,6 +29,39 @@ fn snapshot(player: &mut Player, c: &Canvas, path: &str) -> Result<()> {
         image.write_all(&field.to_le_bytes())?;
     }
     image.write_all(&bytes)?;
+    Ok(())
+}
+
+// Search the oldest playable result and repeat from disk, with no browser ticks.
+pub fn check_likes(p: &mut Player, first: usize) -> Result<()> {
+    let count = p.rows.len();
+    let complete = !p.syncing_likes() && !p.likes_stalled();
+    let last = p
+        .rows
+        .iter()
+        .skip(first.max(10))
+        .rev()
+        .find(|t| !t.is_playlist)
+        .cloned();
+    let search = |p: &mut Player| {
+        last.as_ref().is_some_and(|t| {
+            p.action("ClearLikesQuery");
+            p.action("LikesQuery");
+            p.type_text(&t.name);
+            p.display_rows().any(|(_, row)| row.link == t.link)
+        })
+    };
+    let found = search(p);
+    p.flush_likes();
+    p.profile();
+    let restored = p.rows.len() == count && search(p);
+    std::fs::write(
+        "likes.log",
+        format!(
+            "first={first} total={count} found={found} restored={restored} complete={complete} elapsed={}",
+            p.now()
+        ),
+    )?;
     Ok(())
 }
 
@@ -68,6 +101,10 @@ impl ArtistCheck {
             return true;
         }
         let a = &p.artists.profile;
+        if !p.artists.loading && !p.loading && !p.catalog_closed() {
+            self.report(format!("catalog still open after phase {}", self.phase));
+            return true;
+        }
         match self.phase {
             0 if !p.artists.loading && !p.loading => {
                 self.report(format!(
@@ -197,10 +234,12 @@ pub fn run() -> Result<()> {
     p.settings.volume = 0.;
     if std::env::args_os().any(|a| a == "--bench-filter") {
         p.rows = (0..10_000)
-            .map(|i| Song {
-                name: format!("Трек {i} — テスト ＡＢＣ"),
-                artist: format!("Ёлка {}", i % 50),
-                ..Default::default()
+            .map(|i| {
+                Song::new(Track {
+                    name: format!("Трек {i} — テスト ＡＢＣ"),
+                    artist: format!("Ёлка {}", i % 50),
+                    ..Default::default()
+                })
             })
             .collect();
         let mut times = vec![];
@@ -225,7 +264,45 @@ pub fn run() -> Result<()> {
         std::fs::write("filter.log", format!("{times:?}"))?;
         return Ok(());
     }
-    let c = Canvas::new(hwnd, 1190, 838)?;
+    let mut c = Canvas::new(hwnd, 1190, 838)?;
+    if std::env::args_os().any(|a| a == "--check-covers") {
+        // Use the disposable public collection from --check-likes. Optionally
+        // simulate a legacy list with no image URLs, preserving the database.
+        p.settings.account = "forss".into();
+        p.tab("Likes");
+        if std::env::args_os().any(|a| a == "--missing-art") {
+            for song in &mut p.rows {
+                Song::make_mut(song).artwork.clear();
+            }
+        }
+        let limit = (p.row_area().3 / 58.).ceil() as usize + 3;
+        assert!(p.rows.len() > limit);
+        c.covers.get_mut().enable(&p.settings.root);
+        let mut peak = 0;
+        let mut passes = vec![];
+        for _ in 0..2 {
+            c.covers.get_mut().reset_target();
+            let start = p.now();
+            loop {
+                p.render(&c)?;
+                let pending = c.covers.borrow().pending_count();
+                peak = peak.max(pending);
+                if pending == 0 || p.now() - start > 30000 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            let count = c.covers.borrow().count();
+            assert!(count > 0 && count <= limit && peak <= 2);
+            passes.push((count, p.now() - start));
+        }
+        snapshot(&mut p, &c, "covers")?;
+        std::fs::write(
+            "covers.log",
+            format!("limit={limit} peak={peak} passes={passes:?}"),
+        )?;
+        return Ok(());
+    }
     snapshot(&mut p, &c, "home")?;
     p.action("EqButton");
     p.action("Preset1");
@@ -238,13 +315,14 @@ pub fn run() -> Result<()> {
     p.popup("");
     snapshot(&mut p, &c, "modern")?;
     p.action("EvaTheme");
-    p.queue = vec![Song {
+    p.queue = vec![Song::new(Track {
         name: "Signal / テスト — Длинное название трека".into(),
         artist: "Vpadlu".into(),
         link: "https://soundcloud.com/test/signal".into(),
         ..Default::default()
-    }];
+    })];
     p.index = Some(0);
+    p.repeat = p.loops[0];
     p.length = 253.;
     p.elapsed = 76.;
     p.ready = true;
@@ -281,7 +359,7 @@ pub fn run() -> Result<()> {
     p.popup.clear();
     p.play = true;
     p.settings.eq = original_eq;
-    p.queue[0].is_liked = true;
+    Song::make_mut(&mut p.queue[0]).is_liked = true;
     p.elapsed = 61.;
     p.length = 64.;
     p.hover = "DockTrack".into();
@@ -312,9 +390,15 @@ pub fn run() -> Result<()> {
     p.popup.clear();
     p.settings.eq = original_eq;
     let mut next = p.queue[0].clone();
-    next.name = "Next track".into();
+    Song::make_mut(&mut next).name = "Next track".into();
     p.queue.push(next);
     snapshot(&mut p, &c, "red-home")?;
+    p.action("RepeatButton");
+    assert!(p.repeat);
+    snapshot(&mut p, &c, "red-repeat")?;
+    p.action("RepeatButton");
+    assert!(!p.repeat);
+    assert_eq!(p.loops, [false, true]);
     let button = p.hits.iter().find(|(_, id)| id == "NextList").unwrap().0;
     let queue_button = p.design.bounds(p.page(), "OpenQueue");
     assert_eq!(button.1, queue_button.1);
@@ -325,6 +409,66 @@ pub fn run() -> Result<()> {
     p.shows_next = true;
     snapshot(&mut p, &c, "red-upcoming")?;
     p.shows_next = false;
+    // Compare the dock caption with an unclipped rendering of the same
+    // digits. The list header is a separate counter.
+    p.settings.grain[2] = 0;
+    for (count, expanded) in [(963, None), (10000, Some(2))] {
+        p.queue.resize(count, Song::default());
+        p.expanded = expanded;
+        snapshot(&mut p, &c, &format!("queue-count-{count}"))?;
+        let actual = c.pixels(p.width, p.height)?;
+        let page = p.page().to_owned();
+        let dock = p.hits.iter().find(|(_, id)| id == "DockQueue").unwrap().0;
+        let old_end = p.design.bounds(&page, "QueueSummary").right();
+        assert!(dock.right() > old_end);
+        assert!(dock.right() < p.design.bounds(&page, "NowLike").0);
+        assert_eq!(p.hit(dock.right() - 1., dock.1 + 20.), "DockQueue");
+        let expand = |design: &mut Design, delta: f32| {
+            let op = design
+                .screens
+                .get_mut(&page)
+                .unwrap()
+                .iter_mut()
+                .find(|o| o.id == "QueueSummary" && o.text.is_some())
+                .unwrap();
+            op.rect.2 += delta;
+        };
+        expand(&mut p.design, 80.);
+        p.render(&c)?;
+        let reference = c.pixels(p.width, p.height)?;
+        expand(&mut p.design, -80.);
+        for y in dock.1 as usize..dock.bottom() as usize {
+            let start = (y * p.width as usize + dock.0 as usize) * 4;
+            let end = (y * p.width as usize + dock.right() as usize + 20) * 4;
+            assert!(
+                actual[start..end] == reference[start..end],
+                "clipped queue count {count}"
+            );
+        }
+    }
+    p.expanded = None;
+    p.queue.truncate(2);
+    p.settings.grain[2] = 54;
+    let elapsed = p.elapsed;
+    for (volume, time, end) in [(0., 0., false), (300., p.length, true)] {
+        p.settings.volume = volume;
+        p.elapsed = time;
+        snapshot(&mut p, &c, if end { "red-max" } else { "red-min" })?;
+        let pixels = c.pixels(p.width, p.height)?;
+        for id in ["Volume", "SeekBar"] {
+            let r = p.hits.iter().find(|(_, key)| key == id).unwrap().0;
+            let x = if end {
+                r.right().round() - 1.
+            } else {
+                r.0.round()
+            };
+            let y = (r.1 + r.3 / 2.).round();
+            // The red thumb border must reach the outermost rail pixel.
+            let i = (y as usize * p.width as usize + x as usize) * 4;
+            assert!(pixels[i + 2] > 150 && pixels[i + 1] < 110, "{id} end={end}");
+        }
+    }
+    p.elapsed = elapsed;
     // Render synthetic volume labels only, without sending any gain to audio.
     let percent = p.design.bounds(p.page(), "Percent");
     for volume in [110, 300] {
@@ -392,7 +536,7 @@ pub fn run() -> Result<()> {
         snapshot(&mut p, &c, screen)?;
     }
     p.expanded = None;
-    p.queue[0].is_liked = false;
+    Song::make_mut(&mut p.queue[0]).is_liked = false;
     p.elapsed = 76.;
     p.length = 253.;
     p.settings.volume = 35.;
@@ -443,7 +587,7 @@ pub fn run() -> Result<()> {
         .map(|i| {
             let mut song = p.queue[0].clone();
             if i > 0 {
-                song.link = format!("https://soundcloud.com/test/signal-{i}");
+                Song::make_mut(&mut song).link = format!("https://soundcloud.com/test/signal-{i}");
             }
             song
         })
@@ -467,16 +611,36 @@ pub fn run() -> Result<()> {
         let end = start + dock.2 as usize * 4;
         assert!(before[start..end] == after[start..end]);
     }
+    // The exported Likes screen used to include a permanent repeat tile.
+    let repeat = p.design.bounds("Home", "RepeatButton");
+    let initial_repeat = p.repeat;
+    for enabled in [false, true] {
+        p.repeat = enabled;
+        p.tab = "Home".into();
+        p.render(&c)?;
+        let home = c.pixels(p.width, p.height)?;
+        p.tab = "Likes".into();
+        p.render(&c)?;
+        let likes = c.pixels(p.width, p.height)?;
+        for y in repeat.1 as usize..repeat.bottom() as usize {
+            let at = (y * p.width as usize + repeat.0 as usize) * 4;
+            let end = at + repeat.2 as usize * 4;
+            assert_eq!(home[at..end], likes[at..end]);
+        }
+    }
+    p.repeat = initial_repeat;
+    p.rows.resize(10000, Song::default());
+    snapshot(&mut p, &c, "likes-large-count")?;
     p.action("EvaTheme");
     p.rows.truncate(1);
-    p.rows[0].artist = "Ёлка ＡＢＣ".into();
+    Song::make_mut(&mut p.rows[0]).artist = "Ёлка ＡＢＣ".into();
     p.action("LikesQuery");
     p.type_text("abc елка");
     assert_eq!(p.display_len(), 1);
-    p.rows[0].artist = "Other".into();
+    Song::make_mut(&mut p.rows[0]).artist = "Other".into();
     p.refilter();
     assert_eq!(p.display_len(), 0);
-    p.rows[0].artist = "Ёлка ＡＢＣ".into();
+    Song::make_mut(&mut p.rows[0]).artist = "Ёлка ＡＢＣ".into();
     p.refilter();
     assert_eq!(p.display_len(), 1);
     p.key(65, true, false);
@@ -484,13 +648,15 @@ pub fn run() -> Result<()> {
     assert_eq!(p.display_len(), 0);
     p.action("ClearLikesQuery");
     assert_eq!(p.display_len(), 1);
-    p.action("RepeatButton");
-    assert_eq!(p.loops, [false, true]);
     p.tab("Home");
     for i in 0..15 {
         p.design = Design::load(i);
         assert!(p.design.bounds("Home", "BigClock").2 > 0.);
         for (page, ops) in &p.design.screens {
+            assert!(
+                !ops.iter()
+                    .any(|op| op.id == "LibraryArea" && op.text.as_deref() == Some("番号"))
+            );
             assert!(
                 !ops.iter()
                     .any(|op| matches!(op.id.as_str(), "MonitorSpace" | "Digital")),
