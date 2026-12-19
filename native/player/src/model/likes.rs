@@ -365,8 +365,7 @@ impl Player {
         self.likes.flush();
     }
     pub(super) fn reset_likes(&mut self, forget: bool) {
-        self.like.close();
-        self.like_task = None;
+        self.hearts = Default::default();
         self.confirmed_likes.clear();
         self.likes.flush();
         if forget && let Some(path) = self.likes_path() {
@@ -529,16 +528,16 @@ mod tests {
     fn heart_follows_pending_and_confirmed_changes_across_lists() {
         let mut p = Player::new(HWND::default(), Profile::default(), 1190, 838, true);
         let stale = track(1);
-        p.like_task = Some((track(1), true, false));
+        p.like(track(1));
         assert!(p.liked(&stale));
         assert!(!p.liked(&track(2)));
-        p.like_task = None;
+        p.hearts = Default::default();
         assert!(!p.liked(&stale));
         p.update_like(track(1), true);
         assert!(p.liked(&stale));
-        p.like_task = Some((track(1), false, true));
+        p.like(track(1));
         assert!(!p.liked(&stale));
-        p.like_task = None;
+        p.hearts = Default::default();
         assert!(p.liked(&stale));
         p.update_like(track(1), false);
         assert!(!p.liked(&stale));

@@ -42,6 +42,13 @@
     }
     const items = LIST;
     if (!Array.isArray(items)) return null;
+    // On the signed-in user's own list, membership is reliable even
+    // before SoundCloud has hydrated a card's heart. A public profile
+    // selected manually is not evidence that these are our likes.
+    const profile = document.querySelector('header a.header__userNavUsername[href], header a.userNav__username[href], header .userNav__item--user a[href^="/"]');
+    if (profile?.origin === location.origin && profile.pathname.replace(/\/$/, '') + '/likes' === ROUTE) {
+        for (const item of items) if (!item.IsPlaylist) item.IsLiked = true;
+    }
     const bottom = document.documentElement.scrollHeight;
     const atBottom = window.innerHeight + scrollY >= bottom - 2;
     const empty = !list && !!document.querySelector('.userLikes__empty, .userStream__empty, .emptyNetworkPage');

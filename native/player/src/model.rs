@@ -1,5 +1,6 @@
 pub mod artists;
 mod catalog;
+mod like_action;
 mod likes;
 #[cfg(test)]
 mod lyric_tests;
@@ -331,7 +332,6 @@ pub struct Player {
     pub cache: HashMap<String, (i64, Vec<Song>, usize)>,
     pub route: String,
     pub previous_scroll: usize,
-    last_like_poll: i64,
     meter_on: bool,
     progress_at: i64,
     position_at: i64,
@@ -364,10 +364,8 @@ pub struct Player {
     samples: Vec<f32>,
     widget: Browser,
     library: Browser,
-    like: Browser,
-    like_task: Option<(Song, bool, bool)>,
+    hearts: like_action::Hearts,
     confirmed_likes: HashMap<String, bool>,
-    like_at: i64,
     search_script: String,
     next_scan: i64,
     scans: u32,
@@ -428,7 +426,6 @@ impl Player {
             cache: HashMap::new(),
             route: String::new(),
             previous_scroll: 0,
-            last_like_poll: 0,
             meter_on: false,
             progress_at: 0,
             position_at: 0,
@@ -461,10 +458,8 @@ impl Player {
             samples: vec![],
             widget: Browser::default(),
             library: Browser::default(),
-            like: Browser::default(),
-            like_task: None,
+            hearts: Default::default(),
             confirmed_likes: HashMap::new(),
-            like_at: 0,
             search_script: String::new(),
             next_scan: 0,
             scans: 0,
@@ -1017,41 +1012,6 @@ impl Player {
             false,
         );
     }
-    // A card can be parsed before SoundCloud initializes its heart. Show
-    // pending changes immediately, keeping the underlying data reversible.
-    pub fn liked(&self, track: &Track) -> bool {
-        if let Some((pending, want, _)) = &self.like_task
-            && pending.link == track.link
-        {
-            return *want;
-        }
-        self.confirmed_likes
-            .get(&track.link)
-            .copied()
-            .unwrap_or(track.is_liked)
-    }
-
-    pub fn like(&mut self, track: Song) {
-        if track.local() || track.is_playlist || self.like_task.is_some() {
-            return;
-        }
-        let url = track.link.clone();
-        if self
-            .like
-            .open(
-                self.hwnd,
-                &self.settings.root.join("Cloud/Site"),
-                url.clone(),
-                false,
-            )
-            .is_ok()
-        {
-            let want = !self.liked(&track);
-            self.like_task = Some((track, want, false));
-            self.like_at = self.now();
-            self.last_like_poll = self.like_at;
-        }
-    }
 }
 impl Player {
     fn begin_lyrics(&mut self, now: i64) {
@@ -1246,63 +1206,6 @@ impl Player {
             });
         }
     }
-    fn library_tick(&mut self, now: i64) {
-        self.catalog_tick(now);
-        if let Some((track, want, sent)) = self.like_task.clone() {
-            let link = &track.link;
-            for value in self.like.tick() {
-                match net::text(&value) {
-                    "login" | "WebView2 error" => {
-                        self.say(if value == "login" {
-                            "音楽庫から SoundCloud にログインしてください"
-                        } else {
-                            "SoundCloud で愛聴曲の変更を確認できません"
-                        });
-                        self.like_task = None;
-                        break;
-                    }
-                    "sent" => self.like_task = Some((track.clone(), want, true)),
-                    s if s == if want { "liked" } else { "clear" } => {
-                        let mut updated = track.clone();
-                        Arc::make_mut(&mut updated).is_liked = want;
-                        for t in self
-                            .rows
-                            .iter_mut()
-                            .chain(self.queue.iter_mut())
-                            .filter(|t| &t.link == link)
-                        {
-                            if *t == track {
-                                *t = updated.clone();
-                            } else if t.is_liked != want {
-                                // Playback may have supplied more recent metadata.
-                                Arc::make_mut(t).is_liked = want;
-                            }
-                        }
-                        self.cache.clear();
-                        self.update_like(updated, want);
-                        self.like_task = None;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            if self.like_task.is_none() {
-                self.like.close();
-            } else if now - self.like_at > 14000 {
-                self.like.close();
-                self.like_task = None;
-                self.say("SoundCloud で愛聴曲の変更を確認できません")
-            } else if now - self.like_at > 450 && now - self.last_like_poll >= 320 {
-                self.last_like_poll = now;
-                let target = if sent { Value::Null } else { json!(want) };
-                self.like.eval(&format!(
-                    "({})(document,location,{},{target},false,false)",
-                    web::LIKE,
-                    json!(&link["https://soundcloud.com".len()..])
-                ));
-            }
-        }
-    }
     pub fn tick(&mut self, visible: bool) {
         let now = self.now();
         if visible
@@ -1328,7 +1231,8 @@ impl Player {
             self.weather_task = Some(net::job(net::weather));
         }
         self.people_tick(now);
-        self.library_tick(now);
+        self.catalog_tick(now);
+        self.heart_tick(now);
         self.likes_tick(now);
         self.sync_artist_queue();
         self.station_tick(now);

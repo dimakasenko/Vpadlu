@@ -287,6 +287,7 @@ impl Player {
                 self.place_login();
                 if let Some(user) = msg.as_str().and_then(handle) {
                     self.reset_likes(false);
+                    self.hearts.signed_in = true;
                     self.settings.account = user.clone();
                     self.account = user;
                     self.cache.clear();
