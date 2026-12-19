@@ -261,6 +261,9 @@ impl Player {
                 self.design.fit(w, h);
                 self.save();
             }
+            "MonoDark" => self.settings.mono_dark = Some(true),
+            "MonoLight" => self.settings.mono_dark = Some(false),
+            "MonoAuto" => self.settings.mono_dark = None,
             "MonoApply" => {
                 if let Some(color) = hex(&self.mono) {
                     self.settings.mono = color;

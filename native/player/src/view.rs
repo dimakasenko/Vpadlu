@@ -84,9 +84,9 @@ impl Player {
                 ((v + 0.055) / 1.055).powf(2.4)
             }
         };
-        let dark =
-            0.2126 * linear(accent >> 16) + 0.7152 * linear(accent >> 8) + 0.0722 * linear(accent)
-                >= 0.179;
+        let luminance =
+            0.2126 * linear(accent >> 16) + 0.7152 * linear(accent >> 8) + 0.0722 * linear(accent);
+        let dark = self.settings.mono_dark.unwrap_or(luminance >= 0.179);
         let (paper, text) = if dark { (9., 250.) } else { (250., 10.) };
         let tone = |amount: f32, target: u32| -> u32 {
             let channel =
@@ -96,6 +96,11 @@ impl Player {
         let rgb = ink & 0xffffff;
         let base = |key| self.design.color(key) & 0xffffff;
         if rgb == base("Accent") {
+            // Keep controls visible even with white on white or black on black.
+            // Leave the selected HEX value and its preview unchanged.
+            if dark && luminance < 0.06 || !dark && luminance > 0.55 {
+                return tone(0.42, if dark { 0xffffff } else { 0 });
+            }
             return (ink & 0xff000000) | (accent & 0xffffff);
         }
         for (key, t) in [("Tile", 0.11), ("Selected", 0.17), ("OnHover", 0.08)] {
@@ -352,6 +357,21 @@ impl Player {
         let id = o.id.as_str();
         let mut r = o.rect;
         let mut ink = self.tint(o.fill);
+        // Extend just the Mono flyout frame and fill, leaving the overlay in place.
+        if self.settings.theme == 2 && id == "ThemePicker" && !o.bounds && r.2 < 340. && r.3 > 400.
+        {
+            r.3 += 42.;
+            if o.fill >> 24 != 0 {
+                c.rect(r, ink);
+            }
+            if o.width > 0. {
+                c.rim(r, self.tint(o.stroke), o.width);
+            }
+            return;
+        }
+        if id == "MonoTheme" && !o.bounds && o.fill == 0xff161719 && self.settings.theme == 2 {
+            ink = self.color("Tile");
+        }
         // The middle of the console is laid out together in queue_console.
         // Leave the cover, outer frame and Home shortcut from the exported scene.
         if id == "QueueConsole" && !o.bounds {
@@ -1228,6 +1248,38 @@ impl Player {
         if !self.popup.is_empty() {
             hits.retain(|(r, _)| r.1 < 44. || self.popup == "Lyrics" && r.1 > d.h - 110.);
             self.scene(c, self.layer(), &mut hits);
+            if self.popup == "Theme" && self.settings.theme == 2 {
+                let b = d.bounds("Theme", "GlowSlider");
+                let w = (b.2 - 8.) / 3.;
+                for (i, (id, label, mode)) in [
+                    ("MonoAuto", "AUTO", None),
+                    ("MonoLight", "LIGHT", Some(false)),
+                    ("MonoDark", "DARK", Some(true)),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let r = Rect(b.0 + i as f32 * (w + 4.), b.bottom() + 9., w, 30.);
+                    let selected = self.settings.mono_dark == mode;
+                    let fg = self.color(if selected { "Ground" } else { "Text" });
+                    c.rect(
+                        r,
+                        self.color(if selected {
+                            "Text"
+                        } else if self.hover == id {
+                            "OnHover"
+                        } else {
+                            "Panel"
+                        }),
+                    );
+                    c.rim(r, self.color(if selected { "Text" } else { "Line" }), 1.);
+                    c.text(r, label, "Geist Mono", 12., 600, fg, 2);
+                    if selected {
+                        c.rect(Rect(r.0, r.bottom() - 3., r.2, 3.), self.color("Accent"));
+                    }
+                    hits.push((r, id.into()));
+                }
+            }
             if self.popup == "Lyrics" {
                 self.draw_lyrics(c, &mut hits)
             }

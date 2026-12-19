@@ -138,6 +138,7 @@ pub struct Profile {
     pub grain: [u8; 3],
     pub glow: [u8; 3],
     pub mono: u32,
+    pub mono_dark: Option<bool>,
     pub eq: core::Equalizer,
     pub files: Vec<Song>,
     pub account: String,
@@ -206,6 +207,11 @@ impl Profile {
             grain: style.grain,
             glow: style.glow,
             mono: hex(style.color).unwrap_or(0xfffafafa),
+            mono_dark: match value.lines().nth(4) {
+                Some("Dark") => Some(true),
+                Some("Light") => Some(false),
+                _ => None,
+            },
             files,
             account: fs::read_to_string(dir.join("collection.txt"))
                 .ok()
@@ -217,11 +223,16 @@ impl Profile {
         let dir = self.root.join("Cloud");
         let csv = |a: [u8; 3]| a.map(|n| n.to_string()).join(",");
         let style = format!(
-            "{}\n#{:06X}\n{}\n{}\n",
+            "{}\n#{:06X}\n{}\n{}\n{}\n",
             THEMES[self.theme],
             self.mono & 0xffffff,
             csv(self.grain),
-            csv(self.glow)
+            csv(self.glow),
+            match self.mono_dark {
+                Some(true) => "Dark",
+                Some(false) => "Light",
+                None => "Auto",
+            }
         );
         core::save(&dir.join("appearance.txt"), style.as_bytes())?;
         core::save(&dir.join("equalizer.json"), &serde_json::to_vec(&self.eq)?)?;
@@ -367,7 +378,7 @@ pub struct Player {
     weather_at: i64,
     lyric_cache: HashMap<String, String>,
     last_tab: String,
-    backup: Option<([u8; 3], [u8; 3], u32)>,
+    backup: Option<([u8; 3], [u8; 3], u32, Option<bool>)>,
 }
 impl Player {
     pub fn new(hwnd: HWND, settings: Profile, width: u32, height: u32, offline: bool) -> Self {
@@ -802,7 +813,12 @@ impl Player {
             self.popup = key.to_string()
         }
         if self.popup == "Theme" {
-            self.backup = Some((self.settings.grain, self.settings.glow, self.settings.mono));
+            self.backup = Some((
+                self.settings.grain,
+                self.settings.glow,
+                self.settings.mono,
+                self.settings.mono_dark,
+            ));
             self.mono = format!("#{:06X}", self.settings.mono & 0xffffff);
         }
         if self.popup == "Lyrics" {
@@ -822,10 +838,11 @@ impl Player {
             self.library.close();
             return;
         }
-        if let Some((grain, glow, color)) = self.backup.take() {
+        if let Some((grain, glow, color, dark)) = self.backup.take() {
             self.settings.grain = grain;
             self.settings.glow = glow;
             self.settings.mono = color;
+            self.settings.mono_dark = dark;
         }
         if !self.popup.is_empty() {
             self.popup("")

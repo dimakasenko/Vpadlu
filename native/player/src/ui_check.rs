@@ -311,6 +311,26 @@ pub fn run() -> Result<()> {
     p.action("ThemeButton");
     p.action("MonoTheme");
     snapshot(&mut p, &c, "palette")?;
+    let old_color = p.settings.mono;
+    p.settings.mono = 0xff8b00ff;
+    p.mono = "#8B00FF".into();
+    for (id, ground) in [("MonoDark", 0xff090909), ("MonoLight", 0xfffafafa)] {
+        let button = p.hits.iter().find(|(_, key)| key == id).unwrap().0;
+        p.pointer(button.0 + 20., button.1 + 12.);
+        p.down(false);
+        assert_eq!(p.color("Ground"), ground);
+        assert_eq!(p.color("Accent"), 0xff8b00ff);
+        snapshot(&mut p, &c, id)?;
+        p.save();
+        assert_eq!(
+            Profile::read(p.settings.root.clone()).mono_dark,
+            p.settings.mono_dark
+        );
+    }
+    p.escape();
+    assert_eq!(p.settings.mono_dark, None);
+    assert_eq!(p.settings.mono, old_color);
+    p.popup("Theme");
     p.action("ModernTheme");
     p.popup("");
     snapshot(&mut p, &c, "modern")?;
