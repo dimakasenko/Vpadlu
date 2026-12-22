@@ -945,7 +945,8 @@ impl Player {
                 16.,
                 self.color("Accent"),
             );
-            let has_cover = c.track_cover(t, Some(cover));
+            // The thumbnail is part of the track row, including after it loads.
+            c.track_cover(t, Some(cover));
             let title_x = cover.right() + 15.;
             let badge = if t.is_playlist && self.tab == "Artist" {
                 Some(if self.artists.section == 2 {
@@ -998,9 +999,6 @@ impl Player {
                 Rect(row.0, row.1, row.2, row.3.min(r.bottom() - row.1)),
                 format!("Row{index}"),
             ));
-            if has_cover && cover.bottom() <= r.bottom() {
-                hits.push((cover, format!("CoverRow{index}")));
-            }
             if !t.local() {
                 if by.1 < r.bottom() && self.tab != "Artist" && !t.is_playlist {
                     let width = (t.artist.chars().count() as f32 * 8. + 12.).min(by.2);
@@ -1165,9 +1163,7 @@ impl Player {
             if self.page() == "QueuePlaying" {
                 let b = d.bounds("QueuePlaying", "QueueConsole");
                 let art = Rect(b.0 + 10., b.1 + 9., 60., 60.);
-                if c.track_cover(t, Some(art)) {
-                    hits.push((art, "CoverConsole".into()));
-                }
+                c.track_cover(t, Some(art));
                 self.queue_console(c, b, &t.artist, &t.name);
             }
         }

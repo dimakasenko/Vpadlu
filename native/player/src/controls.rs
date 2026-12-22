@@ -336,10 +336,10 @@ impl Player {
             self.close_cover();
             return;
         }
-        if id.starts_with("Cover") {
+        if id == "CoverMain" {
             self.focus.clear();
             self.selected = false;
-            self.open_cover(&id);
+            self.open_cover();
             return;
         }
         if id == "Volume" || id.ends_with("Slider") || id == "SeekBar" || id.starts_with("Band") {

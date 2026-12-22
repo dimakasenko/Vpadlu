@@ -223,29 +223,43 @@ impl ArtistCheck {
     }
 }
 // Run against a real cached card in the isolated --check-covers profile.
-fn check_preview(p: &mut Player, c: &Canvas) -> Result<bool> {
-    let id = p
-        .hits
-        .iter()
-        .find(|(_, id)| id.starts_with("CoverRow"))
-        .expect("no visible artwork")
+fn check_preview(p: &mut Player, c: &Canvas) -> Result<[u32; 2]> {
+    // Reuse loaded thumbnails across the list layouts, without navigating
+    // to the user's personalized collections or changing playback.
+    let song = p
+        .display_rows()
+        .take((p.row_area().3 / 58.) as usize)
+        .find(|(_, t)| !t.is_playlist && c.track_cover(t, None))
+        .expect("no visible track artwork")
         .1
         .clone();
-    let index = id["CoverRow".len()..].parse::<usize>().unwrap();
-    let song = p.rows[index].clone();
+    if std::env::args_os().any(|a| a == "--tiny-art") {
+        assert!(song.artwork.ends_with("-t50x50.jpg"));
+    }
     p.settings.grain = [0; 3];
-    let mut sharp = false;
-    for (i, key) in [id.as_str(), "CoverMain", "CoverMain"]
-        .iter()
-        .copied()
-        .enumerate()
-    {
-        if i == 1 {
-            assert!(p.index.is_none());
-            p.queue = vec![song.clone()];
-            p.index = Some(0);
+    p.queue = vec![song.clone()];
+    p.index = Some(0);
+    for tab in ["Weekly", "Daily", "Search", "Queue", "Likes"] {
+        p.tab = tab.into();
+        p.render(c)?;
+        let area = p.row_area();
+        let mut rows = 0;
+        for (r, id) in &p.hits {
+            if id.starts_with("Row") && r.3 >= 51. {
+                assert_eq!(p.hit(r.0 + 32., r.1 + 29.), *id, "thumbnail on {tab}");
+                rows += 1;
+            }
         }
-        if i == 2 {
+        assert!(rows > 0 && area.3 > 0.);
+        if p.page() == "QueuePlaying" {
+            let b = p.design.bounds("QueuePlaying", "QueueConsole");
+            assert_ne!(p.hit(b.0 + 40., b.1 + 39.), "CoverMain");
+        }
+    }
+    let mut sizes = [0; 2];
+    let key = "CoverMain";
+    for (i, snapshot_name) in ["preview-dock", "preview-home"].into_iter().enumerate() {
+        if i == 1 {
             p.action("MonoTheme");
             p.settings.mono = 0xff8b00ff;
             p.settings.mono_dark = Some(true);
@@ -285,8 +299,8 @@ fn check_preview(p: &mut Player, c: &Canvas) -> Result<bool> {
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        sharp |= c.covers.borrow().preview_ready();
-        snapshot(p, c, ["preview-row", "preview-dock", "preview-home"][i])?;
+        sizes[i] = c.covers.borrow().preview_side();
+        snapshot(p, c, snapshot_name)?;
         assert_eq!(p.hit(595., 768.), "CoverClose");
         let before = p.scroll;
         p.adjust(-1, false);
@@ -294,15 +308,15 @@ fn check_preview(p: &mut Player, c: &Canvas) -> Result<bool> {
         if i == 1 {
             p.key(27, false, false);
         } else {
-            p.pointer(if i == 0 { 10. } else { 595. }, 420.);
+            p.pointer(10., 420.);
             p.down(false);
         }
         std::thread::sleep(std::time::Duration::from_millis(275));
         p.render(c)?;
-        assert!(p.cover_view.is_none() && !c.covers.borrow().preview_ready());
+        assert!(p.cover_view.is_none() && c.covers.borrow().preview_side() == 0);
         assert_eq!(p.hit(r.0 + 10., r.1 + 10.), key);
     }
-    Ok(sharp)
+    Ok(sizes)
 }
 
 pub fn run() -> Result<()> {
@@ -358,6 +372,16 @@ pub fn run() -> Result<()> {
                 Song::make_mut(song).artwork.clear();
             }
         }
+        // Exercise the common list-only 50px URL with a fresh test cache.
+        if std::env::args_os().any(|a| a == "--tiny-art") {
+            p.rows[0] = Song::new(Track {
+                name: "Warm".into(),
+                artist: "Joey Pecoraro".into(),
+                link: "https://soundcloud.com/joeypecoraro/warm".into(),
+                artwork: "https://i1.sndcdn.com/artworks-000113748616-uncngu-t50x50.jpg".into(),
+                ..Default::default()
+            });
+        }
         let limit = (p.row_area().3 / 58.).ceil() as usize + 3;
         assert!(p.rows.len() > limit);
         c.covers.get_mut().enable(&p.settings.root);
@@ -380,10 +404,16 @@ pub fn run() -> Result<()> {
             passes.push((count, p.now() - start));
         }
         snapshot(&mut p, &c, "covers")?;
-        let sharp = check_preview(&mut p, &c)?;
+        let sizes = check_preview(&mut p, &c)?;
+        let sharp = sizes.iter().all(|s| *s >= 500);
+        if std::env::args_os().any(|a| a == "--tiny-art") {
+            assert!(sharp, "preview did not upgrade: {sizes:?}");
+        }
         std::fs::write(
             "covers.log",
-            format!("limit={limit} peak={peak} passes={passes:?} preview=ok high_res={sharp}"),
+            format!(
+                "limit={limit} peak={peak} passes={passes:?} row_hits=ok preview=ok high_res={sharp} pixels={sizes:?}"
+            ),
         )?;
         return Ok(());
     }

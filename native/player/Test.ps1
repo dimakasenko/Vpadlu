@@ -60,9 +60,12 @@ try{
     if($fail){throw "Player check failed ($($fail -join ', '))"}
     if($Covers){
         $dir = Join-Path $qa 'likes'
+        $legacy = Join-Path $dir 'Data/Cloud/thumbnails.sqlite3'
+        [IO.File]::WriteAllText($legacy, 'legacy cover cache')
         $check = Start-Process -FilePath $exe -ArgumentList '--check-ui','--check-covers' -WindowStyle Hidden -WorkingDirectory $dir -PassThru
         if(!$check.WaitForExit(70000)){$check.Kill(); throw 'Cover check timeout'}
         if($check.ExitCode -ne 0){throw 'Cover check failed'}
+        if(Test-Path -LiteralPath $legacy){throw 'Cover cache persisted on disk'}
         Get-Content -LiteralPath (Join-Path $dir 'covers.log')
     }
 }finally{Pop-Location}

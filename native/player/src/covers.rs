@@ -1,13 +1,10 @@
 //! Visible SoundCloud artwork and short lookahead. Resize on workers with WIC.
 //! The D2D copy belongs to this target, so device loss cannot leave stale bitmaps.
-mod cache;
 use crate::{net, paint::Rect};
 use std::{
     collections::VecDeque,
+    path::Path,
     sync::mpsc::{Receiver, TryRecvError},
-};
-use std::{
-    path::{Path, PathBuf},
     time::Instant,
 };
 use url::Url;
@@ -22,7 +19,7 @@ use windows::{
     },
     core::*,
 };
-const SIDE: u32 = 128;
+const SIDE: u32 = 176;
 const MAX_PENDING: usize = 2;
 
 pub fn validate(s: &str) -> Option<Url> {
@@ -74,7 +71,7 @@ fn decode(bytes: &[u8], target: Option<u32>) -> Result<Decoded> {
         Ok((side, pixels))
     }
 }
-// A cache miss with no artwork can come from an older likes snapshot.
+// Older likes snapshots may lack artwork URLs.
 // Resolve only public SoundCloud permalinks. Never send local paths or query strings.
 fn permalink(link: &str) -> bool {
     let Some(path) = link.strip_prefix("https://soundcloud.com/") else {
@@ -101,37 +98,42 @@ fn resolve(link: &str) -> Option<Url> {
     validate(item["thumbnail_url"].as_str()?)
 }
 
-fn load(path: &Path, key: &str, link: &str, artwork: &str) -> Option<Vec<u8>> {
-    if let Some(pixels) = cache::read(path, key) {
-        return Some(pixels);
-    }
-    let direct = validate(artwork);
-    let mut url = direct.clone().or_else(|| resolve(link))?;
-    let mut pixels = download(&url);
-    if pixels.is_none()
-        && direct.is_some()
-        && let Some(other) = resolve(link)
-        && other != url
-    {
-        url = other;
-        pixels = download(&url);
-    }
-    let pixels = pixels?;
-    let _ = cache::write(path, key, url.as_str(), &pixels);
-    Some(pixels)
+// Only consult oEmbed if the current artwork URL is missing or fails.
+fn sources<'a>(link: &'a str, artwork: &str) -> impl Iterator<Item = Url> + 'a {
+    validate(artwork)
+        .into_iter()
+        .chain(std::iter::once_with(move || resolve(link)).flatten())
 }
 
-fn download(u: &Url) -> Option<Vec<u8>> {
-    // SoundCloud also serves a small variant for its 500px oEmbed artwork.
-    if u.path().ends_with("-t500x500.jpg") {
-        let mut small = u.clone();
-        small.set_path(&u.path().replace("-t500x500.jpg", "-large.jpg"));
-        if let Some(pixels) = decode_url(&small) {
+fn load(link: &str, artwork: &str) -> Option<Vec<u8>> {
+    let mut tried = Vec::new();
+    let mut fallback = Vec::new();
+    for url in sources(link, artwork) {
+        let best = variant(&url, "t200x200").unwrap_or_else(|| url.clone());
+        if best != url {
+            fallback.push(url);
+        }
+        if tried.contains(&best) {
+            continue;
+        }
+        if let Some(pixels) = decode_url(&best) {
             return Some(pixels);
         }
+        tried.push(best);
     }
-    decode_url(u)
+    // Some artwork has no 200px rendition.
+    for url in fallback {
+        if tried.contains(&url) {
+            continue;
+        }
+        if let Some(pixels) = decode_url(&url) {
+            return Some(pixels);
+        }
+        tried.push(url);
+    }
+    None
 }
+
 fn decode_url(u: &Url) -> Option<Vec<u8>> {
     let bytes = net::download(
         u.host_str()?,
@@ -158,18 +160,18 @@ type Decoded = (u32, Vec<u8>);
 fn variant(url: &Url, size: &str) -> Option<Url> {
     let (stem, ext) = url.path().rsplit_once('.')?;
     let (path, old) = stem.rsplit_once('-')?;
-    if !matches!(
-        old,
-        "large"
-            | "small"
-            | "badge"
-            | "crop"
-            | "tiny"
-            | "t200x200"
-            | "t300x300"
-            | "t500x500"
-            | "t1080x1080"
-    ) {
+    // The catalog often gives us t50x50. Match the size suffix only,
+    // leaving artwork IDs, query strings and image formats untouched.
+    let dimensions = old
+        .strip_prefix('t')
+        .and_then(|s| s.split_once('x'))
+        .is_some_and(|(w, h)| w == h && w.parse::<u32>().is_ok_and(|n| n > 0));
+    if !dimensions
+        && !matches!(
+            old,
+            "large" | "small" | "badge" | "crop" | "tiny" | "original"
+        )
+    {
         return None;
     }
     let mut dst = url.clone();
@@ -177,41 +179,39 @@ fn variant(url: &Url, size: &str) -> Option<Url> {
     Some(dst)
 }
 
-fn load_large(path: &Path, key: &str, artwork: &str) -> Option<Decoded> {
+fn preview_urls(url: &Url) -> Vec<Url> {
+    if let Some(full) = variant(url, "t1080x1080") {
+        let mut urls = vec![full];
+        urls.extend(variant(url, "t500x500"));
+        urls
+    } else {
+        vec![url.clone()]
+    }
+}
+
+fn load_large(link: &str, artwork: &str) -> Option<Decoded> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
     }
     let result = (|| {
-        if let Some(bytes) = cache::large(path, key)
-            && let Ok(image) = decode(&bytes, None)
-        {
-            return Some(image);
-        }
-        let url = cache::source(path, key)
-            .and_then(|s| validate(&s))
-            .or_else(|| validate(artwork))
-            .or_else(|| resolve(key))?;
-        let mut candidates = Vec::new();
-        for size in ["t1080x1080", "t500x500"] {
-            if let Some(u) = variant(&url, size) {
-                candidates.push(u);
-            }
-        }
-        if candidates.is_empty() {
-            candidates.push(url);
-        }
-        for u in candidates {
-            let Some(bytes) = net::download(
-                u.host_str()?,
-                &u[url::Position::BeforePath..url::Position::AfterQuery],
-            ) else {
-                continue;
-            };
-            if let Ok(image) = decode(&bytes, None)
-                && image.0 > SIDE
-            {
-                let _ = cache::save_large(path, key, &bytes);
-                return Some(image);
+        let mut tried = Vec::new();
+        for url in sources(link, artwork) {
+            for u in preview_urls(&url) {
+                if tried.contains(&u) {
+                    continue;
+                }
+                tried.push(u.clone());
+                let Some(bytes) = net::download(
+                    u.host_str()?,
+                    &u[url::Position::BeforePath..url::Position::AfterQuery],
+                ) else {
+                    continue;
+                };
+                if let Ok(image) = decode(&bytes, None)
+                    && image.0 >= 500
+                {
+                    return Some(image);
+                }
             }
         }
         None
@@ -220,6 +220,55 @@ fn load_large(path: &Path, key: &str, artwork: &str) -> Option<Decoded> {
         CoUninitialize();
     }
     result
+}
+
+// Direct2D's linear filter only uses four texels. Halve the image once on
+// the worker so the 44px list artwork samples the whole 176px source.
+fn half_size(pixels: &[u8], side: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(side * side);
+    let stride = side * 4;
+    for rows in pixels.chunks_exact(stride * 2) {
+        for x in (0..stride).step_by(8) {
+            for i in x..x + 4 {
+                let sum = rows[i] as u16
+                    + rows[i + 4] as u16
+                    + rows[stride + i] as u16
+                    + rows[stride + i + 4] as u16;
+                out.push(((sum + 2) / 4) as u8);
+            }
+        }
+    }
+    out
+}
+
+struct ThumbPixels {
+    full: Vec<u8>,
+    half: Vec<u8>,
+}
+impl ThumbPixels {
+    fn new(full: Vec<u8>) -> Self {
+        let half = half_size(&full, SIDE as usize);
+        Self { full, half }
+    }
+}
+struct Thumbnail {
+    full: ID2D1Bitmap,
+    half: Option<ID2D1Bitmap>,
+}
+impl Thumbnail {
+    fn select(&self, rt: &ID2D1RenderTarget, r: Rect) -> &ID2D1Bitmap {
+        if let Some(small) = &self.half {
+            let mut transform = windows_numerics::Matrix3x2::default();
+            unsafe {
+                rt.GetTransform(&mut transform);
+            }
+            let size = unsafe { small.GetPixelSize() }.width as f32;
+            if (r.2 * transform.M11).max(r.3 * transform.M22) <= size {
+                return small;
+            }
+        }
+        &self.full
+    }
 }
 
 fn bitmap(rt: &ID2D1RenderTarget, side: u32, data: &[u8]) -> Option<ID2D1Bitmap> {
@@ -250,13 +299,16 @@ fn bitmap(rt: &ID2D1RenderTarget, side: u32, data: &[u8]) -> Option<ID2D1Bitmap>
 pub struct Covers {
     large: Option<Large>,
     large_job: Option<(String, Receiver<Option<Decoded>>)>,
-    path: Option<PathBuf>,
-    items: VecDeque<(String, Option<ID2D1Bitmap>, Instant)>,
-    pending: Vec<(String, Receiver<Option<Vec<u8>>>)>,
+    enabled: bool,
+    items: VecDeque<(String, Option<Thumbnail>, Instant)>,
+    pending: Vec<(String, Receiver<Option<ThumbPixels>>)>,
 }
 impl Covers {
     pub fn enable(&mut self, root: &Path) {
-        self.path = Some(root.join("Cloud/thumbnails.sqlite3"));
+        // Retire only the image database used by older builds. A running old
+        // instance can still hold it open, so retry on the next launch.
+        let _ = std::fs::remove_file(root.join("Cloud/thumbnails.sqlite3"));
+        self.enabled = true;
     }
     pub fn reset_target(&mut self) {
         // Keep the worker slots occupied across a graphics device reset.
@@ -280,8 +332,11 @@ impl Covers {
             v.bitmap.is_some() && v.ready.is_some_and(|t| t.elapsed().as_millis() < 180)
         })
     }
-    pub fn preview_ready(&self) -> bool {
-        self.large.as_ref().is_some_and(|v| v.bitmap.is_some())
+    pub fn preview_side(&self) -> u32 {
+        self.large
+            .as_ref()
+            .and_then(|v| v.bitmap.as_ref())
+            .map_or(0, |b| unsafe { b.GetPixelSize().width })
     }
     // Reserve a worker before the list starts its next thumbnail batch.
     pub fn prepare_preview(&mut self, key: &str, artwork: &str) {
@@ -290,7 +345,7 @@ impl Covers {
                 .items
                 .iter()
                 .find(|i| i.0 == key)
-                .and_then(|v| v.1.clone())
+                .and_then(|v| v.1.as_ref().map(|t| t.full.clone()))
                 .map(|thumb| Large {
                     key: key.into(),
                     thumb,
@@ -302,14 +357,13 @@ impl Covers {
         if self.pending_count() >= MAX_PENDING || self.large_job.is_some() {
             return;
         }
-        if let (Some(large), Some(path)) = (&mut self.large, &self.path)
+        if let Some(large) = &mut self.large
             && !large.attempted
         {
-            let path = path.clone();
             let link = key.to_owned();
             let art = artwork.to_owned();
             large.attempted = true;
-            self.large_job = Some((key.into(), net::job(move || load_large(&path, &link, &art))));
+            self.large_job = Some((key.into(), net::job(move || load_large(&link, &art))));
         }
     }
     pub fn draw_preview(&self, rt: &ID2D1RenderTarget, r: Rect) {
@@ -361,11 +415,16 @@ impl Covers {
                 Err(TryRecvError::Empty) => return true,
                 Err(_) => None,
             };
-            let bitmap = pixels.and_then(|data| bitmap(rt, SIDE, &data));
+            let bitmap = pixels.and_then(|data| {
+                Some(Thumbnail {
+                    full: bitmap(rt, SIDE, &data.full)?,
+                    half: bitmap(rt, SIDE / 2, &data.half),
+                })
+            });
             self.items.push_front((key.clone(), bitmap, Instant::now()));
             false
         });
-        self.trim(64);
+        self.trim(48);
         self.pending_count() != previous
     }
     pub fn show(
@@ -375,11 +434,11 @@ impl Covers {
         link: &str,
         r: Option<Rect>,
     ) -> bool {
-        let Some(path) = &self.path else {
+        if !self.enabled {
             return false;
-        };
+        }
         // The widget often reports its artwork a moment after playback
-        // starts. Use the same slot and disk entry before and after that.
+        // starts. Reuse the same memory slot before and after that.
         let key = if link.is_empty() { artwork } else { link };
         if key.is_empty() {
             return false;
@@ -391,7 +450,7 @@ impl Covers {
                 if let (Some(bitmap), Some(r)) = (item.1.as_ref(), r) {
                     unsafe {
                         rt.DrawBitmap(
-                            bitmap,
+                            bitmap.select(rt, r),
                             Some(&r.area()),
                             1.,
                             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
@@ -409,13 +468,52 @@ impl Covers {
         {
             let key = key.to_owned();
             let link = link.to_owned();
-            let path = path.clone();
             let artwork = artwork.to_owned();
             self.pending.push((
-                key.clone(),
-                net::job(move || load(&path, &key, &link, &artwork)),
+                key,
+                net::job(move || load(&link, &artwork).map(ThumbPixels::new)),
             ));
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn small_links_select_real_cdn_sizes() {
+        for old in [
+            "t50x50",
+            "t67x67",
+            "t200x200",
+            "t500x500",
+            "t1080x1080",
+            "large",
+        ] {
+            for ext in ["jpg", "png"] {
+                let url = |size: &str| {
+                    validate(&format!(
+                        "https://i1.sndcdn.com/artworks-test-0-{size}.{ext}?v=7"
+                    ))
+                    .unwrap()
+                };
+                assert_eq!(variant(&url(old), "t200x200"), Some(url("t200x200")));
+                assert_eq!(
+                    preview_urls(&url(old)),
+                    [url("t1080x1080"), url("t500x500")]
+                );
+            }
+        }
+        let plain = validate("https://i1.sndcdn.com/artworks-some-id.jpg").unwrap();
+        assert_eq!(preview_urls(&plain), [plain]);
+    }
+    #[test]
+    fn small_bitmap_averages_all_channels() {
+        let pixels = [0, 0, 0, 0, 100, 200, 40, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(half_size(&pixels, 2), [25, 50, 10, 64]);
+        let scaled = ThumbPixels::new(vec![255; (SIDE * SIDE * 4) as usize]);
+        assert_eq!(scaled.half.len(), (SIDE * SIDE) as usize);
+        assert!(scaled.half.iter().all(|v| *v == 255));
     }
 }

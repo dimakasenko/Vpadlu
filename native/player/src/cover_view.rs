@@ -9,7 +9,6 @@ const OPEN_MS: i64 = 290;
 const CLOSE_MS: i64 = 245;
 
 pub struct CoverView {
-    id: String,
     track: Song,
     source: Rect,
     started: i64,
@@ -45,18 +44,14 @@ impl CoverView {
 }
 
 impl Player {
-    pub fn open_cover(&mut self, id: &str) {
-        let Some((source, _)) = self.hits.iter().rev().find(|(_, key)| key == id) else {
+    pub fn open_cover(&mut self) {
+        let Some((source, _)) = self.hits.iter().find(|(_, key)| key == "CoverMain") else {
             return;
         };
-        let track = if let Some(row) = id.strip_prefix("CoverRow") {
-            row.parse::<usize>().ok().and_then(|i| self.rows.get(i))
-        } else {
-            self.song()
+        let Some(track) = self.song().cloned() else {
+            return;
         };
-        let Some(track) = track.cloned() else { return };
         self.cover_view = Some(CoverView {
-            id: id.into(),
             track,
             source: *source,
             started: self.now(),
@@ -85,8 +80,7 @@ impl Player {
     pub fn prepare_cover(&mut self, c: &Canvas) {
         let now = self.now();
         if let Some(v) = &self.cover_view {
-            let changed =
-                !v.id.starts_with("CoverRow") && self.song().is_none_or(|s| s.link != v.track.link);
+            let changed = self.song().is_none_or(|s| s.link != v.track.link);
             if changed || v.closing.is_some() && v.progress(now) <= 0. {
                 self.cover_view = None;
                 self.hover.clear();
@@ -108,7 +102,7 @@ impl Player {
         let Some(v) = &mut self.cover_view else {
             return;
         };
-        if let Some((r, _)) = hits.iter().find(|(_, id)| id == &v.id) {
+        if let Some((r, _)) = hits.iter().find(|(_, id)| id == "CoverMain") {
             v.source = *r;
         }
         let t = v.progress(now);
@@ -196,7 +190,6 @@ mod tests {
     #[test]
     fn reverse_mid_flight_is_continuous() {
         let mut v = CoverView {
-            id: "CoverMain".into(),
             track: Default::default(),
             source: Rect(16., 58., 112., 112.),
             started: 0,

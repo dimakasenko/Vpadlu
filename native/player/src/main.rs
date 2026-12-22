@@ -497,7 +497,7 @@ fn run() -> Result<()> {
                         );
                         HAND.set(
                             !p.hover.is_empty()
-                                && !p.hover.starts_with("Cover")
+                                && !matches!(p.hover.as_str(), "CoverMain" | "CoverClose")
                                 && !matches!(
                                     p.hover.as_str(),
                                     "Query" | "Profile" | "LikesQuery" | "MonoHex"
@@ -522,9 +522,10 @@ fn run() -> Result<()> {
             }
             let visible = test || online || (!IsIconic(hwnd).as_bool() && !canvas.covered());
             if !visible {
-                canvas.covers.borrow_mut().trim(16);
-                canvas.covers.borrow_mut().release_preview();
-                canvas.covers.borrow_mut().poll(&canvas.rt);
+                let mut covers = canvas.covers.borrow_mut();
+                covers.release_preview();
+                covers.poll(&canvas.rt);
+                covers.trim(16);
             }
             let cover_motion = p.animating_cover() || canvas.covers.borrow().blending();
             let next = if !visible {
@@ -661,7 +662,13 @@ fn run() -> Result<()> {
                 } else if online {
                     if p.now() > 1000 && !p.loading && !p.rows.is_empty() && p.song().is_none() {
                         p.settings.eq.preset = "SURROUND".into();
-                        p.open_row(0);
+                        // Exercise the same click as a user choosing the first track by its thumbnail.
+                        p.render(&canvas)?;
+                        let list = p.row_area();
+                        p.pointer(list.0 + 32., list.1 + 29.);
+                        assert_eq!(p.hover, "Row0");
+                        p.down(false);
+                        assert!(p.cover_view.is_none());
                         p.tab("Home");
                     }
                     if p.elapsed > 0.2 {
