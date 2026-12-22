@@ -186,10 +186,14 @@ impl Canvas {
             return;
         }
         let pad = g.radius.ceil() as u32;
-        // Only stretch the flat centre of long rails. Their caps stay round
-        // and a changing seek position reuses the same small texture.
+        // Stretch only the flat center. Long rails and large covers reuse
+        // the same mask as the window or the artwork changes size.
         let w = (r.2.ceil() as u32).min(2 * pad + 4);
-        let h = r.3.ceil() as u32;
+        let h = if r.2 > w as f32 {
+            (r.3.ceil() as u32).min(2 * pad + 4)
+        } else {
+            r.3.ceil() as u32
+        };
         let (tw, th) = (w + 2 * pad, h + 2 * pad);
         let key = (g.ink, w, h, g.radius.to_bits(), String::new());
         let Some(map) = self.cached_mask(key, || {
@@ -207,7 +211,25 @@ impl Canvas {
         let m = pad as f32;
         let dst = Rect(r.0 - m, r.1 - m, r.2 + 2. * m, r.3 + 2. * m);
         let cap = m * 2.;
-        if r.2 <= w as f32 {
+        if r.3 > h as f32 && r.2 > w as f32 {
+            let slices = |len: f32| {
+                [
+                    (0., cap, 0., cap),
+                    (cap, len - 2. * cap, cap, 4.),
+                    (len - cap, cap, cap + 4., cap),
+                ]
+            };
+            for (dx, dw, sx, sw) in slices(dst.2) {
+                for (dy, dh, sy, sh) in slices(dst.3) {
+                    self.blit(
+                        &map,
+                        Rect(dst.0 + dx, dst.1 + dy, dw, dh),
+                        g.opacity,
+                        Some(Rect(sx, sy, sw, sh)),
+                    );
+                }
+            }
+        } else if r.2 <= w as f32 {
             self.blit(&map, dst, g.opacity, None);
         } else {
             for (dx, dw, sx, sw) in [

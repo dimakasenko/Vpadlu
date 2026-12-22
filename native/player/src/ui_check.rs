@@ -222,6 +222,89 @@ impl ArtistCheck {
         false
     }
 }
+// Run against a real cached card in the isolated --check-covers profile.
+fn check_preview(p: &mut Player, c: &Canvas) -> Result<bool> {
+    let id = p
+        .hits
+        .iter()
+        .find(|(_, id)| id.starts_with("CoverRow"))
+        .expect("no visible artwork")
+        .1
+        .clone();
+    let index = id["CoverRow".len()..].parse::<usize>().unwrap();
+    let song = p.rows[index].clone();
+    p.settings.grain = [0; 3];
+    let mut sharp = false;
+    for (i, key) in [id.as_str(), "CoverMain", "CoverMain"]
+        .iter()
+        .copied()
+        .enumerate()
+    {
+        if i == 1 {
+            assert!(p.index.is_none());
+            p.queue = vec![song.clone()];
+            p.index = Some(0);
+        }
+        if i == 2 {
+            p.action("MonoTheme");
+            p.settings.mono = 0xff8b00ff;
+            p.settings.mono_dark = Some(true);
+            p.tab("Home");
+        }
+        p.render(c)?;
+        let r = p
+            .hits
+            .iter()
+            .find(|(_, x)| x == key)
+            .expect("missing cover hit")
+            .0;
+        let before = c.pixels(p.width, p.height)?;
+        p.pointer(r.0 + r.2 / 2., r.1 + r.3 / 2.);
+        assert_eq!(p.hover, key);
+        p.render(c)?;
+        let after = c.pixels(p.width, p.height)?;
+        for y in r.1 as usize..r.bottom() as usize {
+            let start = (y * p.width as usize + r.0 as usize) * 4;
+            let end = start + r.2 as usize * 4;
+            assert!(
+                before[start..end] == after[start..end],
+                "unexpected hover effect"
+            );
+        }
+        p.down(false);
+        assert!(p.cover_view.is_some());
+        let start = p.now();
+        loop {
+            p.render(c)?;
+            assert!(c.covers.borrow().pending_count() <= 2);
+            if p.now() - start > 450
+                && (c.covers.borrow().pending_count() == 0 && !c.covers.borrow().blending()
+                    || p.now() - start > 12000)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        sharp |= c.covers.borrow().preview_ready();
+        snapshot(p, c, ["preview-row", "preview-dock", "preview-home"][i])?;
+        assert_eq!(p.hit(595., 768.), "CoverClose");
+        let before = p.scroll;
+        p.adjust(-1, false);
+        assert_eq!(before, p.scroll);
+        if i == 1 {
+            p.key(27, false, false);
+        } else {
+            p.pointer(if i == 0 { 10. } else { 595. }, 420.);
+            p.down(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(275));
+        p.render(c)?;
+        assert!(p.cover_view.is_none() && !c.covers.borrow().preview_ready());
+        assert_eq!(p.hit(r.0 + 10., r.1 + 10.), key);
+    }
+    Ok(sharp)
+}
+
 pub fn run() -> Result<()> {
     let hwnd = HWND::default();
     let mut p = Player::new(
@@ -297,9 +380,10 @@ pub fn run() -> Result<()> {
             passes.push((count, p.now() - start));
         }
         snapshot(&mut p, &c, "covers")?;
+        let sharp = check_preview(&mut p, &c)?;
         std::fs::write(
             "covers.log",
-            format!("limit={limit} peak={peak} passes={passes:?}"),
+            format!("limit={limit} peak={peak} passes={passes:?} preview=ok high_res={sharp}"),
         )?;
         return Ok(());
     }

@@ -2,6 +2,7 @@
 mod artist_view;
 mod audio;
 mod controls;
+mod cover_view;
 mod covers;
 mod media;
 mod model;
@@ -450,7 +451,8 @@ fn run() -> Result<()> {
                     }
                     WM_XBUTTONUP
                         if (key >> 16) == 1
-                            && (p.tab == "Artist"
+                            && (p.cover_view.is_some()
+                                || p.tab == "Artist"
                                 || p.detail.is_some()
                                 || p.tab == "Search" && p.artists.all) =>
                     {
@@ -495,6 +497,7 @@ fn run() -> Result<()> {
                         );
                         HAND.set(
                             !p.hover.is_empty()
+                                && !p.hover.starts_with("Cover")
                                 && !matches!(
                                     p.hover.as_str(),
                                     "Query" | "Profile" | "LikesQuery" | "MonoHex"
@@ -520,10 +523,13 @@ fn run() -> Result<()> {
             let visible = test || online || (!IsIconic(hwnd).as_bool() && !canvas.covered());
             if !visible {
                 canvas.covers.borrow_mut().trim(16);
+                canvas.covers.borrow_mut().release_preview();
+                canvas.covers.borrow_mut().poll(&canvas.rt);
             }
+            let cover_motion = p.animating_cover() || canvas.covers.borrow().blending();
             let next = if !visible {
                 180
-            } else if p.tab == "Home" && p.play && p.popup.is_empty() {
+            } else if cover_motion || p.tab == "Home" && p.play && p.popup.is_empty() {
                 15
             } else {
                 33
@@ -545,7 +551,7 @@ fn run() -> Result<()> {
                     }
                 }
                 if visible
-                    && (p.tab == "Home"
+                    && (cover_motion || p.tab == "Home"
                         || p.play
                         || p.loading
                         || !p.popup.is_empty()
@@ -706,7 +712,11 @@ fn run() -> Result<()> {
                 DRAG_AREA.set((
                     (r.0 * p.width as f32 / p.design.w) as i32,
                     (r.right() * p.width as f32 / p.design.w) as i32,
-                    (44. * p.height as f32 / p.design.h) as i32,
+                    if p.cover_view.is_some() {
+                        0
+                    } else {
+                        (44. * p.height as f32 / p.design.h) as i32
+                    },
                 ));
                 if p.render(&canvas).is_err() {
                     let mut replacement = Canvas::new(hwnd, p.width, p.height)?;

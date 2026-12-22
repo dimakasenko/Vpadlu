@@ -310,6 +310,7 @@ pub struct Player {
     pub drag: String,
     pub mouse: (f32, f32),
     pub hits: Vec<(Rect, String)>,
+    pub cover_view: Option<crate::cover_view::CoverView>,
     pub query: String,
     pub filter: String,
     pub account: String,
@@ -404,6 +405,7 @@ impl Player {
             drag: String::new(),
             mouse: (0., 0.),
             hits: vec![],
+            cover_view: None,
             query: String::new(),
             filter: String::new(),
             account,
@@ -826,6 +828,10 @@ impl Player {
         }
     }
     pub fn escape(&mut self) {
+        if self.cover_view.is_some() {
+            self.close_cover();
+            return;
+        }
         if self.login {
             self.login = false;
             self.place_login();
@@ -857,6 +863,7 @@ impl Player {
         }
     }
     pub fn tab(&mut self, tab: &str) {
+        self.cover_view = None;
         self.artists.leave(tab);
         if self.library.target != "about:blank" {
             self.library.close();

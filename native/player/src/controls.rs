@@ -60,6 +60,9 @@ impl Player {
             self.escape();
             return;
         }
+        if self.cover_view.is_some() && (ctrl || !matches!(k, 32 | 37..=40 | 77 | 82)) {
+            return;
+        }
         if ctrl && !repeated {
             match k {
                 79 => crate::choose(self),
@@ -329,6 +332,16 @@ impl Player {
     }
     pub fn down(&mut self, double: bool) {
         let id = self.hover.clone();
+        if self.cover_view.is_some() {
+            self.close_cover();
+            return;
+        }
+        if id.starts_with("Cover") {
+            self.focus.clear();
+            self.selected = false;
+            self.open_cover(&id);
+            return;
+        }
         if id == "Volume" || id.ends_with("Slider") || id == "SeekBar" || id.starts_with("Band") {
             self.drag = id;
             self.adjust(0, double);
@@ -356,6 +369,9 @@ impl Player {
         self.action(&id);
     }
     pub fn adjust(&mut self, delta: i32, reset: bool) {
+        if self.cover_view.is_some() {
+            return;
+        }
         let id = if self.drag.is_empty() {
             self.hover.clone()
         } else {

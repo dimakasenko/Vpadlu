@@ -945,7 +945,7 @@ impl Player {
                 16.,
                 self.color("Accent"),
             );
-            c.track_cover(t, Some(cover));
+            let has_cover = c.track_cover(t, Some(cover));
             let title_x = cover.right() + 15.;
             let badge = if t.is_playlist && self.tab == "Artist" {
                 Some(if self.artists.section == 2 {
@@ -998,6 +998,9 @@ impl Player {
                 Rect(row.0, row.1, row.2, row.3.min(r.bottom() - row.1)),
                 format!("Row{index}"),
             ));
+            if has_cover && cover.bottom() <= r.bottom() {
+                hits.push((cover, format!("CoverRow{index}")));
+            }
             if !t.local() {
                 if by.1 < r.bottom() && self.tab != "Artist" && !t.is_playlist {
                     let width = (t.artist.chars().count() as f32 * 8. + 12.).min(by.2);
@@ -1101,6 +1104,8 @@ impl Player {
             self.height as f32 / d.h,
             self.color("Ground"),
         );
+        self.prepare_cover(c);
+        let d = &self.design;
         self.scene(c, self.page(), &mut hits);
         if self.tab == "Search" && !self.query.is_empty() {
             self.scene(c, "ClearQuery", &mut hits)
@@ -1150,12 +1155,19 @@ impl Player {
                     b
                 }
             };
-            if bounds.2 > 0. {
-                c.track_cover(t, Some(bounds));
+            if bounds.2 > 0.
+                && !(self.tab == "Home" && self.expanded.is_some())
+                && c.track_cover(t, Some(bounds))
+                && !self.login
+            {
+                hits.push((bounds, "CoverMain".into()));
             }
             if self.page() == "QueuePlaying" {
                 let b = d.bounds("QueuePlaying", "QueueConsole");
-                c.track_cover(t, Some(Rect(b.0 + 10., b.1 + 9., 60., 60.)));
+                let art = Rect(b.0 + 10., b.1 + 9., 60., 60.);
+                if c.track_cover(t, Some(art)) {
+                    hits.push((art, "CoverConsole".into()));
+                }
                 self.queue_console(c, b, &t.artist, &t.name);
             }
         }
@@ -1307,6 +1319,7 @@ impl Player {
             self.settings.grain[self.settings.theme] as f32 / 100.,
             (self.now() / 42 % 10000) as u32,
         );
+        self.draw_cover_view(c, &mut hits);
         self.hits = hits;
         c.end()
     }

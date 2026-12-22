@@ -459,12 +459,12 @@ impl Canvas {
     pub fn cover(&self, url: &str, r: Rect) -> bool {
         self.covers.borrow_mut().show(&self.rt, url, "", Some(r))
     }
-    pub fn track_cover(&self, t: &crate::model::Track, r: Option<Rect>) {
-        if !t.local() {
-            self.covers
+    pub fn track_cover(&self, t: &crate::model::Track, r: Option<Rect>) -> bool {
+        !t.local()
+            && self
+                .covers
                 .borrow_mut()
-                .show(&self.rt, &t.artwork, &t.link, r);
-        }
+                .show(&self.rt, &t.artwork, &t.link, r)
     }
     pub fn clip(&self, r: Rect) {
         unsafe {
@@ -574,6 +574,26 @@ impl Canvas {
             }
         }
     }
+    // Measure the same DirectWrite format used by the centered artist line.
+    pub fn artist_width(&self, artist: &str) -> f32 {
+        let formats = self.formats.borrow();
+        let Some(format) = formats.get(&("Segoe UI".into(), 16f32.to_bits(), 400, 3)) else {
+            return 0.;
+        };
+        unsafe {
+            let Ok(layout) = self.dw.CreateTextLayout(
+                &artist.encode_utf16().collect::<Vec<_>>(),
+                format,
+                16384.,
+                24.,
+            ) else {
+                return 0.;
+            };
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            let _ = layout.GetMetrics(&mut metrics);
+            metrics.width
+        }
+    }
     pub fn label(&self, r: Rect, t: &str, size: f32, c: u32) {
         self.text(r, t, "Segoe UI", size, 500, c, 0)
     }
@@ -627,7 +647,7 @@ impl Canvas {
                     return;
                 };
                 if font == "Segoe UI"
-                    && align == 0
+                    && matches!(align, 0 | 3)
                     && let Ok(sign) = self.dw.CreateEllipsisTrimmingSign(&format)
                 {
                     let _ = format.SetTrimming(
@@ -645,7 +665,7 @@ impl Canvas {
                 let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 let _ = format.SetTextAlignment(match align {
                     1 => DWRITE_TEXT_ALIGNMENT_TRAILING,
-                    2 => DWRITE_TEXT_ALIGNMENT_CENTER,
+                    2 | 3 => DWRITE_TEXT_ALIGNMENT_CENTER,
                     _ => DWRITE_TEXT_ALIGNMENT_LEADING,
                 });
                 formats.insert(key.clone(), format);

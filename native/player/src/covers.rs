@@ -37,7 +37,7 @@ pub fn validate(s: &str) -> Option<Url> {
         && u.host_str()?.ends_with(".sndcdn.com"))
     .then_some(u)
 }
-fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
+fn decode(bytes: &[u8], target: Option<u32>) -> Result<Decoded> {
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -65,12 +65,13 @@ fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
                 Height: n as i32,
             },
         )?;
+        let side = target.unwrap_or(n.min(1080));
         let scaler = factory.CreateBitmapScaler()?;
-        scaler.Initialize(&clip, SIDE, SIDE, WICBitmapInterpolationModeFant)?;
+        scaler.Initialize(&clip, side, side, WICBitmapInterpolationModeFant)?;
         let converted = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &scaler)?;
-        let mut pixels = vec![0; (SIDE * SIDE * 4) as usize];
-        converted.CopyPixels(std::ptr::null(), SIDE * 4, &mut pixels)?;
-        Ok(pixels)
+        let mut pixels = vec![0; (side * side * 4) as usize];
+        converted.CopyPixels(std::ptr::null(), side * 4, &mut pixels)?;
+        Ok((side, pixels))
     }
 }
 // A cache miss with no artwork can come from an older likes snapshot.
@@ -138,13 +139,117 @@ fn decode_url(u: &Url) -> Option<Vec<u8>> {
     )?;
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
-        let result = decode(&bytes);
+        let result = decode(&bytes, Some(SIDE)).map(|(_, pixels)| pixels);
         CoUninitialize();
         result.ok()
     }
 }
+// A large cover is only requested for the open viewer. Never overwrite the
+// small bitmap or return a large pixel buffer to the thumbnail LRU.
+struct Large {
+    key: String,
+    thumb: ID2D1Bitmap,
+    ready: Option<Instant>,
+    bitmap: Option<ID2D1Bitmap>,
+    attempted: bool,
+}
+type Decoded = (u32, Vec<u8>);
+
+fn variant(url: &Url, size: &str) -> Option<Url> {
+    let (stem, ext) = url.path().rsplit_once('.')?;
+    let (path, old) = stem.rsplit_once('-')?;
+    if !matches!(
+        old,
+        "large"
+            | "small"
+            | "badge"
+            | "crop"
+            | "tiny"
+            | "t200x200"
+            | "t300x300"
+            | "t500x500"
+            | "t1080x1080"
+    ) {
+        return None;
+    }
+    let mut dst = url.clone();
+    dst.set_path(&format!("{path}-{size}.{ext}"));
+    Some(dst)
+}
+
+fn load_large(path: &Path, key: &str, artwork: &str) -> Option<Decoded> {
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+    }
+    let result = (|| {
+        if let Some(bytes) = cache::large(path, key)
+            && let Ok(image) = decode(&bytes, None)
+        {
+            return Some(image);
+        }
+        let url = cache::source(path, key)
+            .and_then(|s| validate(&s))
+            .or_else(|| validate(artwork))
+            .or_else(|| resolve(key))?;
+        let mut candidates = Vec::new();
+        for size in ["t1080x1080", "t500x500"] {
+            if let Some(u) = variant(&url, size) {
+                candidates.push(u);
+            }
+        }
+        if candidates.is_empty() {
+            candidates.push(url);
+        }
+        for u in candidates {
+            let Some(bytes) = net::download(
+                u.host_str()?,
+                &u[url::Position::BeforePath..url::Position::AfterQuery],
+            ) else {
+                continue;
+            };
+            if let Ok(image) = decode(&bytes, None)
+                && image.0 > SIDE
+            {
+                let _ = cache::save_large(path, key, &bytes);
+                return Some(image);
+            }
+        }
+        None
+    })();
+    unsafe {
+        CoUninitialize();
+    }
+    result
+}
+
+fn bitmap(rt: &ID2D1RenderTarget, side: u32, data: &[u8]) -> Option<ID2D1Bitmap> {
+    if data.len() != (side * side * 4) as usize {
+        return None;
+    }
+    unsafe {
+        rt.CreateBitmap(
+            D2D_SIZE_U {
+                width: side,
+                height: side,
+            },
+            Some(data.as_ptr().cast()),
+            side * 4,
+            &D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.,
+                dpiY: 96.,
+            },
+        )
+        .ok()
+    }
+}
 #[derive(Default)]
 pub struct Covers {
+    large: Option<Large>,
+    large_job: Option<(String, Receiver<Option<Decoded>>)>,
     path: Option<PathBuf>,
     items: VecDeque<(String, Option<ID2D1Bitmap>, Instant)>,
     pending: Vec<(String, Receiver<Option<Vec<u8>>>)>,
@@ -156,18 +261,97 @@ impl Covers {
     pub fn reset_target(&mut self) {
         // Keep the worker slots occupied across a graphics device reset.
         self.items.clear();
+        self.release_preview();
     }
     pub fn trim(&mut self, limit: usize) {
         self.items.truncate(limit)
     }
     pub fn pending_count(&self) -> usize {
-        self.pending.len()
+        self.pending.len() + usize::from(self.large_job.is_some())
     }
     pub fn count(&self) -> usize {
         self.items.iter().filter(|v| v.1.is_some()).count()
     }
+    pub fn release_preview(&mut self) {
+        self.large = None;
+    }
+    pub fn blending(&self) -> bool {
+        self.large.as_ref().is_some_and(|v| {
+            v.bitmap.is_some() && v.ready.is_some_and(|t| t.elapsed().as_millis() < 180)
+        })
+    }
+    pub fn preview_ready(&self) -> bool {
+        self.large.as_ref().is_some_and(|v| v.bitmap.is_some())
+    }
+    // Reserve a worker before the list starts its next thumbnail batch.
+    pub fn prepare_preview(&mut self, key: &str, artwork: &str) {
+        if self.large.as_ref().is_none_or(|v| v.key != key) {
+            self.large = self
+                .items
+                .iter()
+                .find(|i| i.0 == key)
+                .and_then(|v| v.1.clone())
+                .map(|thumb| Large {
+                    key: key.into(),
+                    thumb,
+                    ready: None,
+                    bitmap: None,
+                    attempted: false,
+                });
+        }
+        if self.pending_count() >= MAX_PENDING || self.large_job.is_some() {
+            return;
+        }
+        if let (Some(large), Some(path)) = (&mut self.large, &self.path)
+            && !large.attempted
+        {
+            let path = path.clone();
+            let link = key.to_owned();
+            let art = artwork.to_owned();
+            large.attempted = true;
+            self.large_job = Some((key.into(), net::job(move || load_large(&path, &link, &art))));
+        }
+    }
+    pub fn draw_preview(&self, rt: &ID2D1RenderTarget, r: Rect) {
+        if let Some(large) = &self.large {
+            let blend = large
+                .ready
+                .filter(|_| large.bitmap.is_some())
+                .map_or(0., |at| (at.elapsed().as_secs_f32() / 0.15).min(1.));
+            let draw = |image: &ID2D1Bitmap, opacity| unsafe {
+                rt.DrawBitmap(
+                    image,
+                    Some(&r.area()),
+                    opacity,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                )
+            };
+            if blend < 1. {
+                draw(&large.thumb, 1.);
+            }
+            if let Some(full) = &large.bitmap {
+                draw(full, blend);
+            }
+        }
+    }
     pub fn poll(&mut self, rt: &ID2D1RenderTarget) -> bool {
-        let previous = self.pending.len();
+        let previous = self.pending_count();
+        if let Some((key, job)) = &self.large_job
+            && let result @ (Ok(_) | Err(TryRecvError::Disconnected)) = job.try_recv()
+        {
+            if let Some(large) = &mut self.large
+                && large.key == *key
+            {
+                large.attempted = true;
+                large.ready = Some(Instant::now());
+                large.bitmap = result
+                    .ok()
+                    .flatten()
+                    .and_then(|(size, data)| bitmap(rt, size, &data));
+            }
+            self.large_job = None;
+        }
         if previous == 0 {
             return false;
         }
@@ -177,30 +361,12 @@ impl Covers {
                 Err(TryRecvError::Empty) => return true,
                 Err(_) => None,
             };
-            let bitmap = pixels.and_then(|data| unsafe {
-                rt.CreateBitmap(
-                    D2D_SIZE_U {
-                        width: SIDE,
-                        height: SIDE,
-                    },
-                    Some(data.as_ptr().cast()),
-                    SIDE * 4,
-                    &D2D1_BITMAP_PROPERTIES {
-                        pixelFormat: D2D1_PIXEL_FORMAT {
-                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                        },
-                        dpiX: 96.,
-                        dpiY: 96.,
-                    },
-                )
-                .ok()
-            });
+            let bitmap = pixels.and_then(|data| bitmap(rt, SIDE, &data));
             self.items.push_front((key.clone(), bitmap, Instant::now()));
             false
         });
         self.trim(64);
-        self.pending.len() != previous
+        self.pending_count() != previous
     }
     pub fn show(
         &mut self,
@@ -237,7 +403,7 @@ impl Covers {
                 return found;
             }
         }
-        if self.pending.len() < MAX_PENDING
+        if self.pending_count() < MAX_PENDING
             && !self.pending.iter().any(|(s, _)| s == key)
             && (validate(artwork).is_some() || permalink(link))
         {
