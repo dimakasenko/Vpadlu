@@ -525,14 +525,15 @@ impl Player {
                 && let Some(prefix) = s.strip_suffix('秒')
             {
                 let unit = o.size;
+                let caption = prefix.trim_end().replace("   /   ", "  /  ");
                 c.text(
-                    Rect(r.0, r.1, r.2 - unit, r.3),
-                    prefix,
+                    Rect(r.0, r.1, r.2 - 1.5 * unit, r.3),
+                    &caption,
                     &o.font,
                     o.size,
                     o.weight,
                     ink,
-                    0,
+                    1,
                 );
                 c.text(
                     Rect(r.right() - unit, r.1, unit, r.3),
@@ -684,7 +685,13 @@ impl Player {
             }
             if matches!(
                 id,
-                "RandomSource" | "DailySource" | "WeeklySource" | "SourcePaths"
+                "RandomSource"
+                    | "DailySource"
+                    | "WeeklySource"
+                    | "SourcePaths"
+                    | "RandomNote"
+                    | "DailyNote"
+                    | "WeeklyNote"
             ) {
                 let stretch = if o.font == "Barlow Condensed" {
                     0.72

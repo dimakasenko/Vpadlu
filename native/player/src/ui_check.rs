@@ -505,6 +505,9 @@ pub fn run() -> Result<()> {
     let original = p.design.bounds(p.page(), "SeekBar");
     assert!(seek.0 >= original.0 + 24. && seek.right() <= original.right() - 24.);
     assert_eq!(p.hit(seek.0 + 8., seek.1 + 10.), "SeekBar");
+    assert!(p.pointer(seek.0 + 8., seek.1 + 10.));
+    assert!(p.pointer(seek.0 + 18., seek.1 + 10.));
+    assert!(!p.pointer(seek.0 + 18., seek.1 + 11.));
     p.tab("Home");
     p.hover = "BigClock".into();
     p.elapsed = 13.;
@@ -643,8 +646,8 @@ pub fn run() -> Result<()> {
                 .any(|y| before[(y * p.width as usize + caption.0 as usize + x) * 4 + 1] > 70)
         })
     };
-    assert!(has_ink(64..69) && has_ink(91..105) && has_ink(112..124));
-    assert!(!has_ink(46..60) && !has_ink(73..87));
+    assert!(has_ink(14..25) && has_ink(70..79) && has_ink(91..105) && has_ink(112..124));
+    assert!(!has_ink(60..69) && !has_ink(79..89));
     p.hover.clear();
     p.render(&c)?;
     let after = c.pixels(p.width, p.height)?;

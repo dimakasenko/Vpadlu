@@ -323,12 +323,17 @@ impl Player {
             }
         }
     }
-    pub fn pointer(&mut self, x: f32, y: f32) {
+    // Only the seek tooltip and active drags follow motion inside a single hit area.
+    pub fn pointer(&mut self, x: f32, y: f32) -> bool {
+        let hit = self.hit(x, y);
+        let changed = hit != self.hover || (hit == "SeekBar" && x != self.mouse.0);
         self.mouse = (x, y);
-        self.hover = self.hit(x, y);
+        self.hover = hit;
         if !self.drag.is_empty() {
-            self.adjust(0, false)
+            self.adjust(0, false);
+            return true;
         }
+        changed
     }
     pub fn down(&mut self, double: bool) {
         let id = self.hover.clone();

@@ -417,6 +417,8 @@ fn run() -> Result<()> {
         let mut quit = false;
         let mut last_volume = 0;
         let mut last_frame = -1000;
+        let mut last_update = p.now();
+        let mut pointer_dirty = false;
         let mut verified = 0;
         let mut collection_likes = std::collections::HashSet::new();
         let mut smtc = if !test && !online || args.iter().any(|a| a == "--check-media") {
@@ -491,7 +493,7 @@ fn run() -> Result<()> {
                     }
                     WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_MOUSEMOVE => {
                         let (x, y) = coords(l);
-                        p.pointer(
+                        let changed = p.pointer(
                             x as f32 * p.design.w / p.width as f32,
                             y as f32 * p.design.h / p.height as f32,
                         );
@@ -503,6 +505,10 @@ fn run() -> Result<()> {
                                     "Query" | "Profile" | "LikesQuery" | "MonoHex"
                                 ),
                         );
+                        if m == WM_MOUSEMOVE {
+                            pointer_dirty |= changed;
+                            continue;
+                        }
                         if m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK {
                             p.down(m == WM_LBUTTONDBLCLK);
                             if !p.drag.is_empty() {
@@ -519,6 +525,17 @@ fn run() -> Result<()> {
             }
             if quit {
                 break;
+            }
+            // WM_TIMER has lower priority than mouse input. Keep the meter moving
+            // even when the queue never empties, and draw hover changes once per tick.
+            let now = p.now();
+            let elapsed = now - last_update;
+            // If presenting the previous frame took longer than the interval,
+            // give queued input a chance to drain before another fallback frame.
+            let period = i64::from(interval);
+            tick = (tick && elapsed >= period / 2) || (elapsed >= period && now - last_frame >= 2);
+            if !tick && !redraw {
+                continue;
             }
             let visible = test || online || (!IsIconic(hwnd).as_bool() && !canvas.covered());
             if !visible {
@@ -540,6 +557,7 @@ fn run() -> Result<()> {
                 interval = next
             }
             if tick {
+                last_update = now;
                 p.tick(visible);
                 if let Some(media) = smtc.as_mut() {
                     let state = media.update(&mut p);
@@ -552,7 +570,7 @@ fn run() -> Result<()> {
                     }
                 }
                 if visible
-                    && (cover_motion || p.tab == "Home"
+                    && (pointer_dirty || cover_motion || p.tab == "Home"
                         || p.play
                         || p.loading
                         || !p.popup.is_empty()
@@ -715,6 +733,7 @@ fn run() -> Result<()> {
                 }
             }
             if visible && redraw {
+                pointer_dirty = false;
                 let r = p.design.bounds(p.page(), "Caption");
                 DRAG_AREA.set((
                     (r.0 * p.width as f32 / p.design.w) as i32,
