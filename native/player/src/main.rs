@@ -636,6 +636,9 @@ fn run() -> Result<()> {
                                 p.notice
                             ),
                         )?;
+                        if p.ready && p.length > 6. {
+                            ui_check::check_previous(&mut p);
+                        }
                         quit = true;
                     }
                 }

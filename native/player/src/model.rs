@@ -687,6 +687,11 @@ impl Player {
         }
     }
     pub fn step(&mut self, step: i32) {
+        // Rewind in place before recording a skip or changing the station queue.
+        if step == -1 && self.play && self.elapsed >= 5. && self.length > 0. {
+            self.seek(0.);
+            return;
+        }
         self.remember(step == 0, step > 0);
         let blocked: Vec<u8> = if self.station.active {
             self.queue

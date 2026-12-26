@@ -32,6 +32,23 @@ fn snapshot(player: &mut Player, c: &Canvas, path: &str) -> Result<()> {
     Ok(())
 }
 
+// Exercise Previous with the muted local audio fixture in --check.
+pub fn check_previous(p: &mut Player) {
+    let current = p.index.unwrap();
+    p.queue.insert(current, p.queue[current].clone());
+    p.index = Some(current + 1);
+    for position in [5., 6.] {
+        p.seek(position);
+        p.action("Prev");
+        assert_eq!(p.index, Some(current + 1));
+        assert!(p.ready && p.play && p.elapsed == 0.);
+    }
+    // A second press at zero must immediately switch to the previous entry.
+    p.hotkey(1);
+    assert_eq!(p.index, Some(current));
+    p.queue.remove(current + 1);
+}
+
 // Search the oldest playable result and repeat from disk, with no browser ticks.
 pub fn check_likes(p: &mut Player, first: usize) -> Result<()> {
     let count = p.rows.len();
