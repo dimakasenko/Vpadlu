@@ -613,7 +613,14 @@ fn run() -> Result<()> {
                         p.popup("");
                         p.action("SpeedButton");
                         p.action("Speed5");
-                        p.seek(0.2);
+                        if p.ready && p.length > 6. {
+                            p.seek(5.);
+                            p.hotkey(1);
+                            assert_eq!(p.elapsed, 0.);
+                            p.meter = Default::default();
+                        } else {
+                            p.seek(0.2);
+                        }
                         verified |= 8;
                     }
                     if p.now() > 2700 && verified & 16 == 0 {
@@ -637,6 +644,10 @@ fn run() -> Result<()> {
                             ),
                         )?;
                         if p.ready && p.length > 6. {
+                            assert!(
+                                p.elapsed > 0. && p.meter.energy > 0.,
+                                "no output after Alt+1"
+                            );
                             ui_check::check_previous(&mut p);
                         }
                         quit = true;

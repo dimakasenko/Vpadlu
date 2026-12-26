@@ -38,6 +38,7 @@ struct State {
     view: Option<View>,
     messages: Vec<(u64, Value)>,
     failure: bool,
+    installing_audio: bool,
 }
 #[derive(Default)]
 pub struct Browser {
@@ -159,10 +160,21 @@ impl Browser {
                                     &HSTRING::from(assets.as_os_str()),
                                     COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY,
                                 )?;
+                                // Navigation must wait for the audio hook to be registered
+                                // in the new widget, including after a quick track change.
+                                state.borrow_mut().installing_audio = true;
+                                let audio_state = weak.clone();
                                 web.AddScriptToExecuteOnDocumentCreated(
                                     &HSTRING::from(BOOST),
                                     &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
-                                        Box::new(|_, _| Ok(())),
+                                        Box::new(move |result, _| {
+                                            if let Some(state) = audio_state.upgrade() {
+                                                let mut state = state.borrow_mut();
+                                                state.installing_audio = false;
+                                                state.failure |= result.is_err();
+                                            }
+                                            Ok(())
+                                        }),
                                     ),
                                 )?;
                                 let mut token = 0;
@@ -246,6 +258,14 @@ impl Browser {
         self.clear = true;
         Ok(())
     }
+    #[cfg(test)]
+    pub fn queue_widget_message(&mut self, message: Value) {
+        let state = self.inner.get_or_insert_with(Default::default);
+        state
+            .borrow_mut()
+            .messages
+            .push((0, serde_json::json!([self.target, message])));
+    }
     pub fn tick(&mut self) -> Vec<Value> {
         let Some(inner) = &self.inner else {
             return vec![];
@@ -256,7 +276,8 @@ impl Browser {
             self.close();
             return vec![Value::String("WebView2 error".into())];
         }
-        if let Some(view) = &state.view
+        if !state.installing_audio
+            && let Some(view) = &state.view
             && let Some(url) = self.pending.take()
         {
             if self.clear {

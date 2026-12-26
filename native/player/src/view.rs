@@ -649,15 +649,41 @@ impl Player {
                     return;
                 }
                 "QueueSummary" => r = self.queue_bounds(r),
+                "MoscowCondition" => {
+                    if s.is_empty() {
+                        return;
+                    }
+                    let Some(temp) = self.design.screens["Home"]
+                        .iter()
+                        .find(|v| v.id == "MoscowTemperature" && v.text.is_some())
+                    else {
+                        return;
+                    };
+                    let end = self.design.bounds("Home", "WeatherCell").right() - 6.;
+                    let x = temp.rect.0 + c.temperature_width(temp, &self.weather[0]);
+                    let glyphs = s.chars().count() as f32;
+                    let gap = (end - x - glyphs * o.size).clamp(5., 10.);
+                    let width = end - x - gap;
+                    let size = o.size.min((width - 1.) / glyphs);
+                    let center = temp.rect.1 + temp.rect.3 * 0.5;
+                    c.text(
+                        Rect(x + gap, center - r.3 * 0.5, width, r.3),
+                        &s,
+                        &o.font,
+                        size,
+                        o.weight,
+                        ink,
+                        0,
+                    );
+                    return;
+                }
                 "Percent" | "Elapsed" | "ReadGain" | "GrainValue" | "GlowValue" | "EqPower"
-                | "MoscowCondition" | "MoscowTemperature" | "CurrentOrigin" | "TitleText"
-                | "Sub" => {
+                | "MoscowTemperature" | "CurrentOrigin" | "TitleText" | "Sub" => {
                     r.2 = r.2.max(match id {
                         "Sub" | "TitleText" => 350.,
                         "CurrentOrigin" => 160.,
                         "ReadGain" => 100.,
-                        "MoscowCondition" => 90.,
-                        "MoscowTemperature" => 46.,
+                        "MoscowTemperature" => 76.,
                         "EqPower" => 53.,
                         _ => 62.,
                     });

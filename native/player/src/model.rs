@@ -334,6 +334,7 @@ pub struct Player {
     pub route: String,
     pub previous_scroll: usize,
     meter_on: bool,
+    spectrum_retry_at: i64,
     progress_at: i64,
     position_at: i64,
     hidden: bool,
@@ -429,6 +430,7 @@ impl Player {
             route: String::new(),
             previous_scroll: 0,
             meter_on: false,
+            spectrum_retry_at: 0,
             progress_at: 0,
             position_at: 0,
             hidden: false,
@@ -651,6 +653,7 @@ impl Player {
         self.hidden = false;
         self.keep_visible = false;
         self.meter_on = false;
+        self.spectrum_retry_at = 0;
         self.progress_at = self.now();
         self.play = true;
         self.length = 0.;
@@ -762,6 +765,10 @@ impl Player {
             self.audio.as_ref().unwrap().send(Control::Seek(pos))
         } else {
             self.widget.post(json!({"name":"seek","arg":self.elapsed}));
+            if self.elapsed == 0. {
+                // A rewind can replace the widget's audio graph without changing play state.
+                self.spectrum_retry_at = 0;
+            }
         }
     }
     pub fn volume(&mut self, v: f64) {
@@ -1306,6 +1313,7 @@ impl Player {
             match net::text(&msg[0]) {
                 "ready" => {
                     self.length = n;
+                    self.spectrum_retry_at = 0;
                     self.ready = true;
                     self.apply();
                     self.progress_at = now;
@@ -1373,6 +1381,11 @@ impl Player {
                 }
                 "spectrum" => {
                     if let Ok(levels) = serde_json::from_value::<[f32; 16]>(arg.clone()) {
+                        // A quiet spectrum is still a live analyser. Do not let an
+                        // in-flight pre-seek sample cancel a pending reconnect.
+                        if self.spectrum_retry_at != 0 {
+                            self.spectrum_retry_at = now + 1500;
+                        }
                         self.meter.accept(now, &levels)
                     }
                 }
@@ -1386,13 +1399,16 @@ impl Player {
         }
         let meter =
             visible && self.play && (self.tab == "Home" || self.popup == "Eq" || self.offline);
-        if self.ready && self.meter_on != meter {
+        // Retry only when a visible widget stops delivering spectrum messages.
+        let reconnect = meter && now >= self.spectrum_retry_at && !self.local();
+        if self.ready && (self.meter_on != meter || reconnect) {
             self.meter_on = meter;
             if let Some(a) = &self.audio {
                 a.send(Control::Analyze(meter))
             } else {
                 self.widget
                     .post(json!({"name":"meter","edges":meter.then_some(EDGES)}));
+                self.spectrum_retry_at = now + 3000;
             }
         }
         if self.ready && !self.local() {
@@ -1463,5 +1479,46 @@ impl Player {
                 .unwrap_or_default();
             self.start_song(index)
         }
+    }
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn previous_rearms_the_widget_meter_and_recovers_missing_frames() {
+        let mut p = Player::new(HWND::default(), Profile::default(), 1190, 838, true);
+        p.queue.push(Arc::new(Track {
+            link: "https://soundcloud.com/test/signal".into(),
+            ..Default::default()
+        }));
+        p.index = Some(0);
+        p.play = true;
+        p.widget.queue_widget_message(json!(["ready", 120.]));
+        p.widget.queue_widget_message(json!(["position", 8.]));
+        p.tick(true);
+        assert!(p.meter_on && p.spectrum_retry_at > 0);
+        p.hotkey(1);
+        assert_eq!(p.elapsed, 0.);
+        assert_eq!(p.spectrum_retry_at, 0);
+        p.tick(true);
+        let deadline = p.spectrum_retry_at;
+        assert!(deadline > 0);
+        p.start -= Duration::from_secs(4);
+        p.tick(true);
+        assert!(p.spectrum_retry_at > deadline);
+        p.widget
+            .queue_widget_message(json!(["spectrum", vec![-30.; 16]]));
+        p.tick(true);
+        assert!(p.meter.energy > 0.);
+        p.tick(false);
+        assert!(!p.meter_on);
+        p.start -= Duration::from_secs(4);
+        p.tick(false);
+        assert!(!p.meter_on);
+        p.tick(true);
+        assert!(p.meter_on);
     }
 }

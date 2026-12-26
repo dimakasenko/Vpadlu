@@ -266,6 +266,7 @@ pub struct Canvas {
     dw: IDWriteFactory,
     fonts: IDWriteFontCollection,
     formats: RefCell<HashMap<FontKey, IDWriteTextFormat>>,
+    temperature: RefCell<Option<(FontKey, String, f32)>>,
     pub rt: ID2D1RenderTarget,
     bitmap: Option<IWICBitmap>,
     brush: ID2D1SolidColorBrush,
@@ -383,6 +384,7 @@ impl Canvas {
                 effects: Default::default(),
                 covers: Default::default(),
                 formats: RefCell::new(HashMap::new()),
+                temperature: RefCell::default(),
             })
         }
     }
@@ -573,6 +575,42 @@ impl Canvas {
                 }
             }
         }
+    }
+    // The exported weather label is measured with a placeholder. Cache the
+    // real advance using the same GDI metrics as DrawText.
+    pub fn temperature_width(&self, op: &Op, text: &str) -> f32 {
+        let key = (op.font.clone(), op.size.to_bits(), op.weight, op.align);
+        let mut cached = self.temperature.borrow_mut();
+        if let Some((font, value, width)) = &*cached
+            && *font == key
+            && value == text
+        {
+            return *width;
+        }
+        let fallback = op.rect.2 * text.chars().count() as f32 / 3.;
+        let formats = self.formats.borrow();
+        let Some(format) = formats.get(&key) else {
+            return fallback;
+        };
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            let Ok(layout) = self.dw.CreateGdiCompatibleTextLayout(
+                &text.encode_utf16().collect::<Vec<_>>(),
+                format,
+                256.,
+                64.,
+                1.,
+                None,
+                false,
+            ) else {
+                return fallback;
+            };
+            if layout.GetMetrics(&mut metrics).is_err() {
+                return fallback;
+            }
+        }
+        *cached = Some((key, text.into(), metrics.width));
+        metrics.width
     }
     // Measure the same DirectWrite format used by the centered artist line.
     pub fn artist_width(&self, artist: &str) -> f32 {

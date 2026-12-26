@@ -546,6 +546,8 @@ pub fn run() -> Result<()> {
     let mut next = p.queue[0].clone();
     Song::make_mut(&mut next).name = "Next track".into();
     p.queue.push(next);
+    p.weather[0] = "-2°C".into();
+    p.weather[1] = "曇り".into();
     snapshot(&mut p, &c, "red-home")?;
     p.action("RepeatButton");
     assert!(p.repeat);
@@ -850,6 +852,11 @@ pub fn run() -> Result<()> {
         p.width = p.design.w as u32;
         p.height = p.design.h as u32;
         let target = Canvas::new(hwnd, p.width, p.height)?;
+        if p.design.bounds("Home", "WeatherCell").2 > 0. {
+            p.weather[0] = "-25°C".into();
+            p.weather[1] = "着氷性雨".into();
+            snapshot(&mut p, &target, &format!("weather-{i}"))?;
+        }
         for page in ["", "Eq", "Speed", "Theme", "Lyrics"] {
             p.popup = page.into();
             p.render(&target)?;
